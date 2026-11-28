@@ -4,7 +4,7 @@
 GEP: 8
 Title: Target-Independent Executable Entry Point
 Author: Agentic Software Design (https://github.com/agentic-software-design)
-Status: Draft
+Status: Accepted
 Type: Standards Track
 Created: 2026-11-27
 Requires: GEP 6 (GASD 1.2)
