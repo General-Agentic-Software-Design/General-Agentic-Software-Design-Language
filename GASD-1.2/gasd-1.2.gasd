@@ -421,17 +421,30 @@ TYPE SemanticTriple:
     runtime_contract: String
     environmental_dependency: String
 
+/// A reference to a numbered step's result in the enclosing FLOW. §7.3
+TYPE StepReferenceNode:
+    step_number: Integer
+    resolved_step: FlowStep
+    result_type: Optional<String> // Empty when the producer's result type is unresolved
+
+/// A field selection rooted in a step result. §7.3
+TYPE StepResultFieldAccess:
+    base: StepReferenceNode
+    field_path: List<String>
+    result_type: Optional<String> // Declared type of the selected field when resolved
+
 TYPE FlowStep:
     number: Integer
     action: Enum(VALIDATE, ACHIEVE, CREATE, PERSIST, RETURN, LOG, ENSURE, MATCH, IF, UPDATE, APPLY, THROW)
     target: String
+    target_expression: Optional<Any> // Structured operand when it contains a step result
     binding: Optional<String> // AS TYPE.X binding — REQUIRED for VALIDATE steps (GEP-5)
     postcondition: Optional<List<String>> // REQUIRED for ACHIEVE in 1.2
     on_error: Optional<String> // ON_ERROR clause — action to take on failure (e.g., THROW ErrorType). §7
     timeout: Optional<String> // TIMEOUT duration (e.g., "3000ms"). §7.1
     otherwise: Optional<String> // OTHERWISE clause for ENSURE steps (e.g., THROW ErrorType). §7
     depends_on: Optional<List<Integer>> // Explicit step dependencies
-    assignments: Optional<Map<String, Any>>
+    assignments: Optional<Map<String, Any>> // Retains structured step result expressions
     update_set: Optional<String>
     apply_to: Optional<String>
     match_construct: Optional<MatchConstruct>
@@ -540,6 +553,11 @@ CONSTRAINT: "For a named native entry point, a compatible matching emitted name 
 CONSTRAINT: "If a separate callable flow and the native launcher need the same name, the generator MUST assign the flow a distinct deterministic name and use it at every call site."
 CONSTRAINT: "A file or module launcher MAY contain the flow body or call the flow directly, preserving any designed import behavior. The selected flow MUST run once on normal launch."
 CONSTRAINT: "When ENTRYPOINT is omitted, the applicable target or build configuration controls executable startup."
+CONSTRAINT: "GASD 1.2 accepts result_of(step N) as an expression with an unsigned integer step number and optional dot-separated field access. Flow block properties allow both : and = before the value."
+CONSTRAINT: "A step result reference MUST resolve to exactly one numbered step in the enclosing FLOW. Semantic validation MUST report missing or ambiguous references at the expression. The result MUST be available on the execution path that evaluates it."
+CONSTRAINT: "Semantic ASTs MUST preserve a step result as a StepReferenceNode with the step number, resolved producer, and resolved result type or an explicit unresolved type. Field access MUST retain the reference as its base and use the selected field's declared type."
+CONSTRAINT: "The producing operation or a POSTCONDITION on result establishes a step result's type. A check such as result != null establishes only non-nullness."
+CONSTRAINT: "Semantic validation MUST check a step-result RETURN operand against the FLOW's declared output type and report incompatible or unresolved types at the operand. A Void flow MAY complete by reaching the end of its body."
 INVARIANT GLOBAL: "A FLOW MUST NOT contain implementation code."
 ENSURE: "Result<T> MUST force explicit handling of error states."
 
@@ -593,5 +611,6 @@ FLOW transpile_process(source: String, target: String) -> String:
         POSTCONDITION: result.enriched == true
     6. ACHIEVE "Platform Optimization" @optimize("target-specific") AS PLATFORM_OPTIMIZE
         POSTCONDITION: result.optimized == true
-    7. APPLY "Code Generation" TO intermediate_model @algorithm(target) AS CODEGEN_ALGORITHM
+    7. ACHIEVE "Apply the Code Generation strategy to the intermediate model and return the generated source" @algorithm(target) AS CODEGEN_ALGORITHM
+        POSTCONDITION: result IS String
     8. RETURN result_of(step 7)

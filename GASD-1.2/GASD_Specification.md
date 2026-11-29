@@ -460,7 +460,9 @@ FLOW register_new_customer(request_data: RequestData) -> String:
     1. VALIDATE request_data
     2. ENSURE uniqueness(request_data.email)
         OTHERWISE THROW ConflictException("User already exists")
-    3. ACHIEVE "Create payment customer"
+    3. ACHIEVE "Create payment customer and return its ID":
+        POSTCONDITION:
+            result IS String
         ON_ERROR: THROW BadGatewayException("Payment provider failed")
     4. CREATE User:
         password_hash = TRANSFORM(request_data.password, @hash("bcrypt"))
@@ -539,6 +541,41 @@ FLOW process_order(order: Order) -> Receipt:
 - `DEPENDS_ON` **MUST NOT** create circular dependencies
 - When `DEPENDS_ON` is present, it **SHALL** override inferred dependencies for that step
 - When absent, dependencies **SHALL** be inferred from variable usage and sequential ordering
+
+### 7.3 Step Result Expressions — `result_of(step N)`
+
+Within a `FLOW`, `result_of(step N)` evaluates to the result produced by the step numbered `N` in that flow. The number **MUST** resolve to exactly one numbered step in the enclosing flow. Semantic validation **MUST** report a missing or ambiguous reference at the expression. The producing step's result **MUST** be available on the execution path that evaluates the expression.
+
+The expression can appear on the right-hand side of an assignment or as a `RETURN` operand. Field access such as `result_of(step 3).id` selects a field from the referenced result and uses that field's declared type. [Appendix A](#appendix-a-formal-ebnf-grammar)
+
+The producing step establishes the result type through its operation or a postcondition on `result`. For example, `CREATE Payment` produces a `Payment`, and `result IS Integer` establishes an `Integer` result. A postcondition such as `result != null` establishes only non-nullness.
+
+The semantic AST **MUST** preserve `result_of(step N)` as a `StepReferenceNode` with the numeric step number, a reference to the resolved step, and the result type when it can be established. An unresolved result type **MUST** be represented explicitly. A field access **MUST** retain the step reference as its base expression. `StepReferenceNode` names the abstract node and implementations **MAY** choose its concrete representation and serialization.
+
+When a `FLOW` declares an output type, semantic validation **MUST** check a step-result `RETURN` operand for compatibility with that type and report an incompatible or unresolved type at the operand. A `Void` flow may complete by reaching the end of its body.
+
+In this example, the assignment reads a `String` field from the `ProviderReceipt` produced by step 1. `RETURN` reads the `Payment` produced by step 2.
+
+```gasd
+VERSION 1.2
+CONTEXT: "Payment record construction"
+TARGET: "Go"
+NAMESPACE: "example.payments"
+
+TYPE ProviderReceipt:
+    id: String
+
+TYPE Payment:
+    payment_id: String
+
+FLOW create_payment() -> Payment:
+    1. ACHIEVE "Create a provider receipt":
+        POSTCONDITION:
+            result IS ProviderReceipt
+    2. CREATE Payment:
+        payment_id = result_of(step 1).id
+    3. RETURN result_of(step 2)
+```
 
 ---
 
@@ -973,7 +1010,7 @@ GASD 1.2 analyzers **MUST** implement the following lint rules:
 
 ## Appendix A: Formal EBNF Grammar
 
-The following is the formal Extended Backus-Naur Form (EBNF) grammar for GASD 1.2. Entry-point version, placement, and validation rules are defined in [§3.1](#31-executable-entry-point-entrypoint).
+The following is the formal Extended Backus-Naur Form (EBNF) grammar for GASD 1.2. Entry-point version, placement, and validation rules are defined in [§3.1](#31-executable-entry-point-entrypoint). Step result resolution and typing are defined in [§7.3](#73-step-result-expressions--result_ofstep-n).
 
 ```ebnf
 (* GASD Grammar *)
@@ -1058,6 +1095,7 @@ flow_def      ::= "FLOW" identifier "(" [ param_list ] ")" [ "->" type_expr ] ":
                   dedent
 
 flow_step     ::= step_number "." ( action | control_flow ) [ depends_clause ]
+step_number   ::= unsigned_integer
 
 depends_clause::= "DEPENDS_ON" "STEP" number_literal { "," "STEP" number_literal }
 
@@ -1122,7 +1160,7 @@ assumption_def ::= "ASSUMPTION" string_literal ":" indent
                    dedent
                  | "ASSUMPTION" ":" string_literal
 on_error_clause ::= "ON_ERROR" ":" action
-property      ::= identifier ":" value
+property      ::= identifier ( ":" | "=" ) value
 
 value         ::= expr
 expr          ::= arithmetic_expr { comparison_op arithmetic_expr }
@@ -1131,8 +1169,10 @@ product       ::= power { ( "*" | "/" ) power }
 power         ::= term [ "^" power ]
 term          ::= "TRANSFORM" "(" value "," annotations ")"
                 | string_literal | number_literal | boolean_literal | "null" | "void"
+                | step_result_expr { "." name_segment }
                 | qualified_name [ "(" [ arg_list ] ")" ]
                 | "(" expr ")"
+step_result_expr ::= "result_of" "(" "step" step_number ")"
 arg_list      ::= value { "," value }
 
 (* --- Lexical Tokens --- *)
@@ -1205,6 +1245,7 @@ Version 1.2 introduces **Formal Semantics, Contract Modeling, and Verification S
 - **Annotation Semantic Triples** (EPIC 1): Every annotation decomposed into structural predicate, runtime contract, and environmental dependency.
 - **Linting Engine** (EPIC 9): 12 mandatory lint rules with version-aware severity (Error in 1.2, Warning in 1.1).
 - **Executable entry points.** Adds the optional `ENTRYPOINT` directive for standalone executables, with validation across all source files in a combined executable and rules for direct emission and native launchers. [GEP-8](../GEPS/GEP-8%3A%20GASD%201.2%20-%20Target-Independent%20Executable%20Entry%20Point.md)
+- **Step result expressions.** Defines the syntax and type checking for `result_of(step N)` and preserves the resolved producer and result type in the semantic AST. [GEP-9](../GEPS/GEP-9%3A%20GASD%201.2%20Step%20Result%20Expressions.md)
 
 ### Version 1.1.0
 
