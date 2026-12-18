@@ -62,21 +62,22 @@ TRACE: "EPIC-007", "US-042", "AC-042-1"
 Use `DECISION` blocks to eliminate variance in library choices or strategies.
 
 ```gasd
-DECISION "State Management" @status("APPROVED"):
+DECISION "State Management" @status("APPROVED") AS STATE_MANAGEMENT_REVIEW:
     CHOSEN: "Redux with Saga"
     RATIONALE: "Needed for complex side-effects in the dashboard"
+    ALTERNATIVES: ["Redux with Thunk"]
     AFFECTS: [DashboardComponent, NotificationSystem]
 ```
 
 ### 2.3 The Data Contract: `TYPE`
 
-GASD uses strict type contracts. Annotations (`@format`, `@range`, etc.) are converted into validation logic in the target language.
+GASD uses strict type contracts. Constraints such as `@format` and `@range` generate validation logic when the type is validated. Review metadata such as `@status` describes the design.
 
 ```gasd
 TYPE User:
-    id: UUID @auto_generate
-    email: String @format("email") @unique
-    age: Integer @range(18, 120)
+    id: UUID @auto_generate AS USER_ID
+    email: String @format("email") AS USER_EMAIL_FORMAT @unique AS USER_EMAIL_UNIQUE
+    age: Integer @range(18, 120) AS USER_AGE
 
 TYPE HttpError:
     status: 404         // Literal Type: Must be exactly 404
@@ -108,7 +109,7 @@ FLOW process_payment(amount, token):
 
 ### 3.1 VALIDATE Binding: Mandatory `AS TYPE`
 
-When a FLOW uses `VALIDATE`, it **MUST** include an explicit `AS TYPE.TypeName` binding — declaring exactly which TYPE's `@annotation` contracts are being enforced.
+When a `FLOW` uses `VALIDATE`, it **MUST** include an explicit `AS TYPE.TypeName` binding to select the type's validation constraints. A review state alone creates no guard or missing-binding warning.
 
 ```gasd
 // Simple: explicit binding required
@@ -206,6 +207,42 @@ func main() {
 ```
 
 An executable can omit the directive and use startup from its target or build configuration. If it declares one, that is the single `ENTRYPOINT` across all of its files, including imports and files in other namespaces. File-based targets such as Python and Node.js can also place startup code directly in the launch file. [Target examples](../GEPS/GEP-8%3A%20GASD%201.2%20-%20Target-Independent%20Executable%20Entry%20Point.md#hello-world-across-targets)
+
+---
+
+### 3.5 Review state and hash transformations
+
+Suppose an HTTP client records the response code and a digest of the response body. An architect still needs to review the record design. Save this example as `response.gasd`.
+
+```gasd
+VERSION 1.2
+CONTEXT: "Summarize a text response"
+TARGET: "Go"
+NAMESPACE: "example.responses"
+
+TYPE ResponseSummary @status(s="REVIEW_REQUIRED") AS SUMMARY_REVIEW:
+    status: Integer
+    digest: String
+
+FLOW summarize(code: Integer, body: String) -> ResponseSummary:
+    1. CREATE ResponseSummary:
+        status = code
+        digest = TRANSFORM(body, @hash(algo="SHA256") AS BODY_HASH)
+    2. RETURN result_of(step 1)
+
+ASSUMPTION "The runtime provides the configured SHA-256 implementation":
+    AFFECTS: [BODY_HASH]
+    CONSEQUENCE: "The client cannot produce a response summary"
+```
+
+1. **Find the owner.** `SUMMARY_REVIEW` identifies the review state of `ResponseSummary`. A response code of `404` goes into the integer field `status`. Changing the review state has no effect on that code. You can spell the same annotation `@status("REVIEW_REQUIRED") AS SUMMARY_REVIEW`.
+2. **Follow the value.** Step 1 hashes `body` once. The algorithm normalizes to `sha256`, so `@hash("sha256") AS BODY_HASH` is equivalent. The operand and result are both `String`. The result initializes `digest`. [`result_of(step 1)`](GASD_Specification.md#73-step-result-expressions--result_ofstep-n) returns the record that step 1 created. To return only the digest, change the flow's return type to `String` and return `result_of(step 1).digest`. Neither read repeats the operation.
+3. **Connect the assumption.** Put the alias inside `TRANSFORM` and use it in `AFFECTS`. If two expressions select the same algorithm, give them separate aliases and list both if the assumption applies to both. An algorithm selector such as `@hash("sha256")` in `AFFECTS` works only for a single local match.
+4. **Check an execution.** For this example configure the target to hash the complete UTF-8 input and return lowercase hexadecimal text. An independent checker recomputes the digest and traces that invocation's output into the record. A different value written to the field violates the check. A missing observation of the write leaves it unverified. Keep captured values out of reports.
+
+When migrating, remove a bare `@status` from an ordinary data field. A required field uses a non-optional type. `"REQUIRED"` is invalid as a review state. For a stored digest, keep the field as data. Move a field-level `@hash` to the flow that actually computes it, using its real input. Never hash an existing digest just to satisfy validation.
+
+**Tool support.** Run `gasd_parser --ast-sem --ast-output response.json response.gasd`. Version 2.2.19 accepts this source but exports the transform result as `Any` and accepts some invalid annotations. Check for a concrete `String` result and the exact annotation, operand and consumer links before relying on an export. [Hash rules](GASD_Specification.md#74-hash-transformations) · [Verification outcomes](GASD_Specification.md#148-status-and-hash-verification) · [GEP-11](../GEPS/GEP-11%3A%20Standard%20Annotation%20Semantics%20for%20STATUS%20and%20HASH.md)
 
 ---
 
@@ -321,17 +358,18 @@ One of the most powerful features of GASD is its ability to serve as a handoff p
 
 1. **Input**: You provide upstream artifacts to an AI agent — either an **SRS** or a set of **User Stories with Acceptance Criteria**.
 2. **Generation**: The agent generates a `.gasd` file. It uses **`TRACE`** to link components back to the source artifacts and **`@agent_note`** to explain its architectural choices.
-3. **Review**: You (the human expert) review the design. Elements are marked as **`@status("DRAFT")`**; you update them to **`@status("APPROVED")`** as you go.
-4. **Finalization**: Once approved, the GASD file acts as the "source of truth" for code generation.
+3. **Review the design.** Choose at most one state per element. Use `DRAFT` for work in progress, `REVIEW_REQUIRED` when awaiting review, `APPROVED` for a design marked approved and `OFFICIAL` for a published reference definition. Preserve the alias when you change the state. Omission leaves the state unspecified. Children and imports never inherit it.
+4. **Record the decision.** Use `APPROVE` to record the reviewer, date and decision (`APPROVED` or `REJECTED`). A lifecycle label alone cannot establish who reviewed the design or authorize generation. See [§10](GASD_Specification.md#lifecycle--status).
 
 ### Example: Agent-Generated Draft (from SRS)
 
 ```gasd
 TRACE: "SRS-402 (Payment Gateway)"
 
-COMPONENT StripeAdapter @status("REVIEW_REQUIRED"):
-    @agent_note("Selected Stripe due to SRS mention of credit card support")
-    INTERFACE: process(payment: Payment) -> Result<Void>
+COMPONENT StripeAdapter @status("REVIEW_REQUIRED") AS SRS_ADAPTER_REVIEW:
+    @agent_note("Selected Stripe due to SRS mention of credit card support") AS SRS_ADAPTER_NOTE
+    INTERFACE:
+        process(payment: Payment) -> Result<Void>
 ```
 
 ### Example: Agent-Generated Draft (from User Story)
@@ -340,10 +378,11 @@ COMPONENT StripeAdapter @status("REVIEW_REQUIRED"):
 TRACE: "US-042 (As a customer, I want to pay by credit card)"
 TRACE: "AC-042-1 (System must support Visa and Mastercard)"
 
-COMPONENT StripeAdapter @status("REVIEW_REQUIRED"):
-    @agent_note("Selected Stripe because AC-042-1 requires Visa/Mastercard support")
-    @trace(#AC-042.1)
-    INTERFACE: process(payment: Payment) -> Result<Void>
+COMPONENT StripeAdapter @status("REVIEW_REQUIRED") AS STORY_ADAPTER_REVIEW:
+    @agent_note("Selected Stripe because AC-042-1 requires Visa/Mastercard support") AS STORY_ADAPTER_NOTE
+    @trace("AC-042-1") AS CARD_SUPPORT_TRACE
+    INTERFACE:
+        process(payment: Payment) -> Result<Void>
 ```
 
 > [!TIP]
@@ -378,6 +417,7 @@ Let's design a service that sends alerts to users, fulfilling **SRS-102 (User No
 Start by setting up the file.
 
 ```gasd
+VERSION 1.2
 CONTEXT: "User Messaging Service"
 TARGET: "TypeScript"
 TRACE: "SRS-102"
@@ -390,7 +430,7 @@ Define the data contract for an alert.
 ```gasd
 TYPE AlertRequest:
     user_id: UUID
-    message: String @max_length(280)
+    message: String @max_length(280) AS ALERT_MESSAGE_LIMIT
     priority: Enum(LOW, MEDIUM, HIGH)
 ```
 
@@ -399,7 +439,7 @@ TYPE AlertRequest:
 Architect the service as an Observer pattern.
 
 ```gasd
-COMPONENT NotificationService @status("APPROVED"):
+COMPONENT NotificationService @status("APPROVED") AS NOTIFICATION_REVIEW:
     PATTERN: "Observer"
     DEPENDENCIES: [EmailProvider, PushNotificationProvider]
     INTERFACE:
@@ -413,7 +453,7 @@ Describe the logic in deterministic steps.
 ```gasd
 FLOW send_alert(request):
     MATCH request.priority:
-        HIGH -> ACHIEVE "Send Push" AND "Send Email" @async
+        HIGH -> ACHIEVE "Send Push" AND "Send Email" @async AS ALERT_ASYNC
         MEDIUM -> ACHIEVE "Send Push": priority_score = (request.score + 1) * 2
         LOW -> ACHIEVE "Log to Buffer"
     RETURN Result.success
@@ -626,7 +666,7 @@ Use a separate comparison on each line. You can compare two paths or a path and 
 
 ### 12.3 Obligation Identifiers (`AS`)
 
-To prevent "Agent Drift" during multi-step verification, GASD 1.2 allows assigning stable identifiers to annotations or actions using the `AS` keyword.
+GASD 1.2 requires an unquoted `AS` identifier on **every annotation**, including the [modifier inside `TRANSFORM`](#35-review-state-and-hash-transformations). Match `[A-Z][A-Z0-9_]*` and choose a unique alias across the entire file. A step alias cannot name an inner annotation. A missing alias triggers `LINT-011` and a collision triggers `LINT-010`.
 
 ```gasd
 TYPE RequestData:

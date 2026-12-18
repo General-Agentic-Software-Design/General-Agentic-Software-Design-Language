@@ -106,7 +106,7 @@ Global settings that inform the transpiler and link to upstream requirements.
 - **Imports**: `IMPORT "[File Path]"` or `IMPORT "[File Path]" AS [Alias]`
 - **Namespace**: `NAMESPACE: "[Dot.Separated.Path]"`
 - **Entry point**: `ENTRYPOINT: [FlowIdentifier]`
-- **Annotations**: `@[Identifier]` or `@[Identifier]("[Value]")`
+- In 1.2, write annotations as `@[Identifier] AS [ID]` or `@[Identifier]("[Value]") AS [ID]`. See [§14.6](#146-obligation-identifiers--as-gasd-12-addition).
 
 After any `VERSION` directive, a GASD file **MUST** begin with `CONTEXT` and `TARGET`. The `NAMESPACE` directive **SHOULD** be provided to ensure logical grouping.
 
@@ -139,10 +139,6 @@ TRACE: "SRS-101", "SRS-115"
 
 // User Story / Agile tracing
 TRACE: "EPIC-007", "US-042", "AC-042-1"
-
-@injectable UserRepository
-@mockable PaymentGateway
-@optimize("minimize memory usage")
 ```
 
 | Directive | Effect on Generation |
@@ -197,7 +193,7 @@ DECISION "[Decision Name]" [Annotations]:
 ```gasd
 DECISION "Password Storage":
     CHOSEN: "bcrypt"
-    RATIONALE: "Industry standard, available in all target languages"
+    RATIONALE: "The existing credential service verifies the configured bcrypt representation"
     AFFECTS: [User.password_hash, AuthService.register]
 
 DECISION "Error Strategy":
@@ -212,7 +208,7 @@ DECISION "Error Strategy":
 
 ## 5. Types & Contracts — `TYPE`
 
-Strict type definitions with **constraint annotations** that drive code generation. Each annotation translates to specific validation logic in the output.
+A `TYPE` defines the shape of a value. Validation annotations constrain its fields. Review metadata such as [`@status`](#lifecycle--status) describes the design element carrying it.
 
 ### Formal Syntax
 
@@ -225,20 +221,24 @@ TYPE [Type Name] [Annotations]:
 ```gasd
 TYPE RequestData:
     email: String
-        @format("email")                    // → email regex validation
-        @unique(scope: UserRepository)      // → uniqueness check generated
+        @format("email") AS REQUEST_EMAIL_FORMAT
+        @unique(scope: UserRepository) AS REQUEST_EMAIL_UNIQUE
     password: String
-        @min_length(8)                      // → length guard
-        @constraint("must contain uppercase and number")
+        @min_length(8) AS REQUEST_PASSWORD_MIN
+        @constraint("must contain uppercase and number") AS REQUEST_PASSWORD_RULE
     age: Integer
-        @range(18, 150)                     // → bounds check
+        @range(18, 150) AS REQUEST_AGE
 
 TYPE UserProfile:
     id: UUID
-    username: String @unique
+    username: String @unique AS PROFILE_USERNAME_UNIQUE
     tags: List<String>
     metadata: Map<String, Any>
-    created_at: DateTime @auto_generate
+    created_at: DateTime @auto_generate AS PROFILE_CREATED
+
+ASSUMPTION "The user repository enforces unique emails and usernames":
+    AFFECTS: [REQUEST_EMAIL_UNIQUE, PROFILE_USERNAME_UNIQUE]
+    CONSEQUENCE: "Concurrent registrations may create duplicates"
 ```
 
 ### Abstract Data Type Mapping
@@ -291,16 +291,16 @@ GASD supports **Literal Types**, where a specific value defines the type contrac
 
 #### 5.3 Annotation Enforcement via VALIDATE Binding
 
-`@annotations` on TYPE fields declare **active contracts** — constraints that MUST be enforced when instances of that TYPE are validated.
+Field validation constraints **MUST** be enforced when instances of the declaring `TYPE` are validated. Exclude metadata from guard generation, derived runtime tests and missing-binding warnings. A field with only `@status` has no validation constraint. A [hash transformation](#74-hash-transformations) runs at its expression site in a flow.
 
 ```gasd
 TYPE EmailAddress:
-    value: String @format("email") @min_length(5) @max_length(254)
+    value: String @format("email") AS ADDRESS_FORMAT @min_length(5) AS ADDRESS_MIN @max_length(254) AS ADDRESS_MAX
 ```
 
 **Mandatory Binding via `AS TYPE.X`**
 
-All `VALIDATE` statements **MUST** include an explicit `AS TYPE.TypeName` binding. This declares which TYPE's `@annotation` contracts are being enforced, establishing the **TYPE→FLOW binding**:
+All `VALIDATE` statements **MUST** include an explicit `AS TYPE.TypeName` binding. The binding identifies the type whose validation constraints apply.
 
 ```gasd
 FLOW validate_email(email: EmailAddress) -> Result<EmailAddress>:
@@ -310,7 +310,7 @@ FLOW validate_email(email: EmailAddress) -> Result<EmailAddress>:
 
 When this binding is declared:
 
-1. Transpiler generates runtime guard functions for all `@annotations`
+1. The transpiler generates runtime guards for all applicable field validation constraints.
 2. Guard functions check `@format`, `@min_length`, `@range`, etc.
 3. Test derivation pipeline routes boundary tests to this FLOW
 4. This FLOW becomes the authoritative enforcer of `EmailAddress`
@@ -333,13 +333,13 @@ FLOW validate_email_uniqueness(email: EmailAddress, existing: List<EmailAddress>
 
 **Unbound TYPEs**
 
-A TYPE with `@annotations` but **no** VALIDATE binding produces no runtime guards and no derived tests. Transpiler **SHOULD** warn: "TYPE X has @annotations but no VALIDATE binding."
+Without a `VALIDATE` binding, field constraints produce no runtime guards or derived tests through this mechanism.
 
 **Errors**
 
 - Transpiler **MUST** error if `VALIDATE` is used without `AS TYPE.X` binding
 - Transpiler **MUST** error if `AS` binding resolves to undefined TYPE
-- Transpiler **SHOULD** warn if TYPE has `@annotations` but no VALIDATE binding
+- The transpiler **SHOULD** warn when a `TYPE` has validation constraints but no `VALIDATE` binding.
 
 ---
 
@@ -447,30 +447,55 @@ Expresses **design-level logic** — not code, but structured steps with enough 
 ### Formal Syntax
 
 ```gasd
-FLOW [Name]([Args]): [Return Type] [Annotations]:
+FLOW [Name]([Args]) -> [Return Type] [Annotations]:
     [Step Number]. [PRIMITIVE] [Target] [OnCondition] [Annotations]
     [CREATE [Obj]: [Assignment], ...]
 ```
 
 ```gasd
-FLOW register_new_customer(request_data: RequestData) -> String:
-    @pattern("Service Method")
-    @error_strategy("Exception-based")
+VERSION 1.2
+CONTEXT: "Customer registration"
+TARGET: "Go"
+NAMESPACE: "example.registration"
 
-    1. VALIDATE request_data
-    2. ENSURE uniqueness(request_data.email)
-        OTHERWISE THROW ConflictException("User already exists")
+TYPE RequestData:
+    email: String @format("email") AS REG_EMAIL
+    password: String
+
+TYPE User:
+    id: String
+    password_hash: String
+    payment_id: String
+    role: String
+
+COMPONENT UserRepository:
+    INTERFACE:
+        save(user: User) -> Void
+
+FLOW register_new_customer(request_data: RequestData) -> String:
+    1. VALIDATE request_data AS TYPE.RequestData
+    2. ACHIEVE "Reserve the email address and allocate a user ID":
+        POSTCONDITION:
+            result IS String
+        ON_ERROR: THROW ConflictException("User already exists")
     3. ACHIEVE "Create payment customer and return its ID":
         POSTCONDITION:
             result IS String
         ON_ERROR: THROW BadGatewayException("Payment provider failed")
     4. CREATE User:
-        password_hash = TRANSFORM(request_data.password, @hash("bcrypt"))
+        id = result_of(step 2)
+        password_hash = TRANSFORM(request_data.password, @hash("bcrypt") AS REG_PASSWORD_HASH)
         payment_id = result_of(step 3)
         role = "CUSTOMER"
     5. PERSIST User via UserRepository
-    6. ACHIEVE "Send Welcome Email" @async
-    7. RETURN User.id
+    6. ACHIEVE "Send a welcome email":
+        POSTCONDITION:
+            result == true
+    7. RETURN result_of(step 4).id
+
+ASSUMPTION "The runtime provides the configured bcrypt implementation":
+    AFFECTS: [REG_PASSWORD_HASH]
+    CONSEQUENCE: "Registration cannot construct the user record"
 ```
 
 ### Flow Keywords
@@ -482,7 +507,7 @@ FLOW register_new_customer(request_data: RequestData) -> String:
 | `ACHIEVE` | High-level goal (can include property assignments) | Constrained by DECISION blocks |
 | `CREATE` | Object construction | Fields locked by TYPE contract |
 | `PERSIST` | Storage operation | Uses specified repository |
-| `TRANSFORM` | Data transformation with annotation | `@hash("bcrypt")` → exact impl |
+| `TRANSFORM` | Apply a modifier to an explicit operand. | [§7.4](#74-hash-transformations) binds `@hash` to a specific operation and its result. |
 | `@async` | Execution mode | Agent generates async code |
 | `ON_ERROR` | Error handling directive | Exact error type generated |
 | `THROW` | Surfaces an error explicitly | Exact error type/message |
@@ -579,6 +604,22 @@ FLOW create_payment() -> Payment:
 
 ---
 
+### 7.4 Hash transformations
+
+In GASD 1.2, `TRANSFORM(source, @hash("bcrypt") AS REG_PASSWORD_HASH)` evaluates a `String` operand and produces a `String`. The named spelling `@hash(algo="BCRYPT") AS REG_PASSWORD_HASH` selects the same algorithm. In the [registration example](#7-design-flows--flow), step 4 uses the result to initialize `User.password_hash`. Reading the field later never invokes the operation again.
+
+1. **Placement.** A hash **MUST** be the sole modifier of a `TRANSFORM` with exactly one source operand in an executable `FLOW` action or control expression. Legal uses include a `CREATE` initializer, `UPDATE` value, call argument and `RETURN` operand. Check nested expressions independently. Reject direct attachment to a declaration, field, step or assignment. Reject hash expressions in annotation arguments, contracts, postconditions and invariants. A [§9.2 selector](#hash-assumption-targets) only references an existing site.
+2. **Algorithm.** Apply the [§14.8 argument rules](#148-status-and-hash-verification). Lowercase only ASCII `A`–`Z` in the decoded algorithm name. Accept exactly `bcrypt`, `sha256`, `sha512`, `argon2`, `scrypt` and `pbkdf2`. Reject other spellings, including `"sha-256"` and `" bcrypt"`. Recognition carries no recommendation for a particular use.
+3. **Typing.** Resolve the operand in its flow before consulting the destination. Require a concrete, non-optional [§5.1 `String`](#51-strict-type-semantics). Reject unresolved values, `Any`, `null`, optional or non-string inputs and implicit conversions. Apply [§7.3](#73-step-result-expressions--result_ofstep-n) to step references and their path availability. Assign the transform result type `String` before checking the enclosing expression and consumer under ordinary type rules.
+4. **Execution.** Evaluate the operand once per active evaluation. On success invoke the configured operation once and supply its exact result to the immediate consumer. Equal inputs at separate evaluations still require separate invocations. An untaken branch evaluates neither operand nor operation.
+5. **Failure.** If evaluating the operand fails, skip the invocation. If the operation fails, it produces no value. Propagate either error through the flow's error handling and skip the dependent write, call or return. Never substitute the operand, a prior result, a placeholder or another algorithm.
+
+**Target configuration.** Each site requires a [linked implementation assumption](#hash-assumption-targets). At build time resolve exactly one implementation of the selected algorithm. Fix the variant, input encoding and limits, parameters or permitted per-call choices, output representation and independent verification procedure. Specify how to recover the parameters for each check. Use the complete input without implicit trimming, normalization or truncation. Route unsupported inputs through the flow error path.
+
+If the configuration is incomplete, conflicting or unsupported, or the implementation is unavailable at build time, the generator **MUST** stop and diagnose the transform. An assumption cannot supply missing settings. [Deterministic generation](#121-determinism-conformance) permits per-call randomness when specified by the fixed configuration.
+
+---
+
 ## 8. Algorithmic Strategy — `STRATEGY`
 
 When an algorithm matters for consistency, specify the approach without writing code.
@@ -666,6 +707,14 @@ ASSUMPTION "Payment gateway responds within 3000ms":
 - `CONSEQUENCE` is **REQUIRED** — it describes the failure mode if the assumption is violated
 - Annotations with environmental dependencies **MUST** have a corresponding `ASSUMPTION` block
 
+#### Hash assumption targets
+
+Every `@hash` occurrence **MUST** have at least one `ASSUMPTION` with an explicit `AFFECTS` link to that occurrence and a nonempty `CONSEQUENCE`. Collect sites before resolving targets so declaration order cannot affect the result.
+
+- Resolve a bare alias such as `REG_PASSWORD_HASH` within the assumption's declaring file. For an imported site, qualify the alias with the imported namespace or import alias, such as `Registration.REG_PASSWORD_HASH`. Require a unique match regardless of import order.
+- A selector such as `AFFECTS: [@hash("bcrypt")]` or `AFFECTS: [@hash(algo="BCRYPT")]` matches exactly one local site by normalized algorithm. It takes no `AS` identifier and creates no annotation or invocation. If several sites match, name each intended alias explicitly.
+- Reject an unknown or ambiguous target at the reference. Wildcards, owner names, destination fields and prose mentions cannot discharge this requirement. Report `LINT-012` at every uncovered hash. Retain all distinct linked assumptions and their consequences in verification reports.
+
 ### 9.3 Structured Invariant Verification
 
 A top-level `INVARIANT LOCAL` or `INVARIANT GLOBAL` in GASD 1.2 **MAY** declare typed evidence in `OBSERVE` and comparisons in `VERIFY`. All comparisons must hold for each required case. The description explains the property. The blocks define the check.
@@ -750,9 +799,9 @@ Satisfaction covers only the specified checks and observed cases. [Worked exampl
 ### Testability Constraints
 
 ```gasd
-@testable          // Function must be pure or mockable
-@injectable DB     // DI-compatible
-@mockable Gateway  // Interface abstraction for testing
+COMPONENT Gateway @mockable AS GATEWAY_MOCK @testable AS GATEWAY_TEST:
+    INTERFACE:
+        available() -> Boolean
 ```
 
 ---
@@ -777,11 +826,20 @@ APPROVE "[Target Decision/Block]":
 
 ### Lifecycle & Status
 
-Annotations to track the maturity of a design element. Used by humans to approve agent-generated drafts.
+In GASD 1.2, `@status` records the review state of its direct owner. The positional form `@status("DRAFT") AS USER_REVIEW` and the named form `@status(s="DRAFT") AS USER_REVIEW` have identical semantics. Require exactly one literal from this case-sensitive set.
 
-- `@status("DRAFT")` — Initial agent generation
-- `@status("REVIEW_REQUIRED")` — Flagged for architect review
-- `@status("APPROVED")` — Locked for code generation
+| State | Meaning |
+|---|---|
+| `DRAFT` | Work in progress |
+| `REVIEW_REQUIRED` | Awaiting review |
+| `APPROVED` | Marked approved for generation |
+| `OFFICIAL` | Published reference definition, as used by the [metamodel](gasd-1.2.gasd#L39) |
+
+Allow at most one `@status` on any declaration, field, resource item or flow step that admits annotations. An annotation directly in a step block belongs to the step. An `ACHIEVE` body may begin with `@status` before `POSTCONDITION`. Count header and body together even if aliases differ. Reject unattached annotations, value expressions and modifier uses.
+
+Absence leaves the state unspecified. A bare `@status` is invalid. A state never propagates to children, callers or imports. A field named `status` remains ordinary application data. Check the metadata structurally, with no runtime report, inferred state transition, exit code or [§5.3 validation guard](#53-annotation-enforcement-via-validate-binding).
+
+The state alone cannot authorize generation, attest to review, identify a reviewer or override an `APPROVE` record. Its separate `STATUS` field accepts only `APPROVED` and `REJECTED`. `REJECTED` is invalid in `@status`.
 
 ### Agent Rationale
 
@@ -791,9 +849,10 @@ When an agent generates GASD from an SRS, it uses these to explain its design ch
 - `@agent_note("Context")` — Specific assumption made from the SRS
 
 ```gasd
-COMPONENT AuthService @status("REVIEW_REQUIRED"):
-    @agent_note("Selected Repository pattern because SRS-201 requires decoupling")
+COMPONENT AuthService @status("REVIEW_REQUIRED") AS AUTH_REVIEW @agent_note("SRS-201 requires decoupling") AS AUTH_NOTE:
     PATTERN: "Repository"
+    INTERFACE:
+        login(email: String, password: String) -> String
 ```
 
 ### Questions & Approvals
@@ -855,7 +914,7 @@ RESOURCES:
 ```gasd
 RESOURCES:
     - "https://docs.stripe.com/api"
-    - "System Architecture PDF" @trace(#AC-100)
+    - "System Architecture PDF" @trace("AC-100") AS ARCHITECTURE_TRACE
 ```
 
 ---
@@ -963,7 +1022,7 @@ Used inside `FLOW` steps.
 | `@external` | `None` | Marks call as network boundaries (affects error handling). |
 | `@error_strategy(s)` | `(String)` | Defines how errors are handled (e.g. "Fail-Fast", "Exception-based"). |
 | `@algorithm(name)` | `(String)` | Selects specific algorithm (e.g. "bcrypt"). |
-| `@hash(algo)` | `(String)` | Specific transformation instruction. |
+| `@hash(algo)` | One string literal selecting `bcrypt`, `sha256`, `sha512`, `argon2`, `scrypt` or `pbkdf2` | Sole modifier in a [§7.4 `TRANSFORM`](#74-hash-transformations). Maps `String` to `String` and requires a [linked assumption](#hash-assumption-targets). |
 
 ### 14.4 Metadata & Lifecycle
 
@@ -972,7 +1031,7 @@ Used for Human-AI collaboration (Ignored by Transpiler logic).
 | Annotation | Parameter | Purpose |
 |---|---|---|
 | `@trace(id)` | `(String)` | Links to SRS requirement ID. |
-| `@status(s)` | `("DRAFT"\|"APPROVED")` | Workflow state. |
+| `@status(s)` | One of `"DRAFT"`, `"REVIEW_REQUIRED"`, `"APPROVED"` or `"OFFICIAL"` | [§10 review state](#lifecycle--status) of the directly annotated element. Structural checks only. |
 | `@agent_note(txt)` | `(String)` | AI explanation of choices. |
 | `@heuristic(txt)` | `(String)` | Algorithm selection reasoning. |
 
@@ -1014,8 +1073,9 @@ TYPE RequestData:
 ```
 
 **Rules:**
-- Identifiers **MUST** be unique within the file scope
-- Identifiers **MUST** match the pattern `[A-Z][A-Z0-9_]*` (uppercase with underscores)
+- Check uniqueness across all annotation kinds, owners and nested expression sites in the declaring file. The same alias in another file identifies a different occurrence.
+- An identifier **MUST** be unquoted and match the entire pattern `[A-Z][A-Z0-9_]*`.
+- An annotation inside `TRANSFORM` **MUST** carry its own alias inside the parentheses. An alias on the enclosing step cannot supply it. An `AFFECTS` selector is a reference and takes no alias.
 - In `VERSION 1.1` files: missing `AS` identifiers are auto-generated deterministically from `TYPE.field.annotation`
 - In `VERSION 1.2` files: missing `AS` identifier **SHALL** produce an error
 
@@ -1057,9 +1117,16 @@ Every annotation in the Standard Annotation Library is defined by a **semantic t
 | `@retry(n)` | Retry wrapper present with count = n | Under injected failures: retries occur | Operations are idempotent |
 | `@timeout(ms)` | Timeout parameter present | TimeoutException thrown under latency > ms | External service latency within bounds |
 | `@external` | Network boundary error handling present | Connection failure, timeout handled | External service reachable |
+| `@hash(algo)` | Unique alias, sole modifier, exact algorithm, typed operand, result and consumer | Each active evaluation follows §7.4. On success the consumer receives the independently verified result of that invocation. | Configured implementation available under the linked assumptions |
 | `@circuit_breaker` | Circuit breaker wrapper present | After N failures, circuit opens | None |
 | `@cacheable(ttl)` | Cache annotation present with TTL | Cache hit returns consistent value | Cache infrastructure available |
 | `@idempotent` | No side-effect duplication | Repeated calls produce identical state | None |
+
+**Lifecycle metadata**
+
+| Annotation | Structural Predicate | Runtime Contract | Environmental Dependency |
+|---|---|---|---|
+| `@status(s)` | Legal owner, at most one state, unique alias and exact lifecycle value | None | None |
 
 **Extended Annotation Triples:**
 
@@ -1067,6 +1134,54 @@ Every annotation in the Standard Annotation Library is defined by a **semantic t
 | --- | --- | --- | --- |
 | `@sensitive` | Field masked in logs; encryption at rest | Never appears in plaintext logs | Encryption key management configured |
 | `@authorized(role)` | Role check present before operation | Unauthorized role rejected | Auth service available |
+
+### 14.8 STATUS and HASH verification
+
+These rules apply per declaring file to `VERSION 1.2` and `VERSION 1.2.0`. Importing a 1.1 or unversioned document preserves its 1.1 rules. Other annotations and transformation modifiers retain their existing semantics.
+
+#### Validation and diagnostics
+
+For [`@status`](#lifecycle--status) and [`@hash`](#74-hash-transformations), require exactly one nonempty string literal in parentheses. Accept either a positional argument or the exact case-sensitive key `s=` or `algo=`, respectively. Apply the same argument rules to hash selectors. Decode once without trimming or Unicode normalization. Preserve state case and apply only the ASCII case mapping in §7.4 to algorithm names.
+
+Check the authored argument sequence **before** reducing it to a map. Reject missing, extra, duplicate, mixed, unknown, nonliteral and implicitly converted arguments. A generic annotation, call or modifier rule **MUST NOT** accept an invalid spelling or placement. Require the [§14.6 alias](#146-obligation-identifiers--as-gasd-12-addition) on every occurrence.
+
+Report each independent error at its source span. For missing arguments or aliases point to the annotation name. For duplicates point to the second occurrence and identify the first. For incorrect operands, consumers or targets identify the failing expression or reference. Syntax, semantic and required lint errors **MUST** prevent a passing semantic validation certificate.
+
+#### Annotation identity and extraction
+
+Within a revision, the resolved source document and position of the `@` token identify an occurrence. Keep the declaring owner through imports. Multiple import paths to one site yield one occurrence. Identical expressions at different positions remain distinct.
+
+| Semantic node | Required content |
+|---|---|
+| `ResolvedAnnotation` | Occurrence, name, owner, attachment, alias, ordered authored arguments with literal spelling and optional key, normalized arguments keyed by `s` or `algo`, and spans for the annotation, alias and argument |
+| Hash `Transform` | Expression span, flow and step, exact annotation reference, resolved operand subtree with types and binding identities, `String` result type and path to the consumer |
+| Linked `ASSUMPTION` | Source occurrence, text, consequence, authored targets and their resolved occurrence references |
+
+Each hash annotation **MUST** have expression attachment and correspond to exactly one hash transform, even inside a field initializer. Preserve each parent and operand position up to the action, including the destination field or resolved callee and argument index. The inventory entry and expression reference describe one site. A consumer **MUST NOT** reconstruct the association from display text, a matching field name or equal scalar types.
+
+1. Validate the certificate against the exact AST and revision. Compare coverage with original sources or an independently trusted inventory bound to that revision. Recompute normalized arguments and recheck owners, aliases, types, attachments, references, consumers and assumption links.
+2. Extract one structural claim per occurrence. A hash also requires one runtime claim and dependencies on each linked environmental assumption. Emit each distinct assumption once. All consumer claims **MUST** use the same result binding as the hash claim. Require complete evidence under the expected configuration, passing the configuration explicitly when external to the AST.
+3. For a proof obligation tree and proof artifact, independently reconstruct the expected claims from the source-checked certified AST. Check both artifacts against those claims, including coverage, tiers, binding identities, typed expressions, dependencies and evidence requirements.
+4. If source correspondence cannot be established or entries are missing, extra, duplicated, conflicting or unsupported, report the occurrence and cause, withhold publication and preserve the last verified pair. Successful artifact checks alone establish no runtime verdict.
+
+#### Hash evidence and outcomes
+
+An independent harness **MUST** fix the revision, occurrence, target configuration, run ID, expected case IDs and observation points before collecting evidence. An absent, untrusted or empty plan, or duplicate expected IDs, leaves the occurrence **unverified**.
+
+- For a valid plan, require one independently attributable trace per expected case. Report missing traces. Exclude stale, unexpected or mixed traces and every copy of duplicate submissions as evidence gaps. Determine the evaluations due from control flow and source expressions. Observing completed calls alone cannot detect a bypass.
+- Correlate each evaluation by occurrence, run, case, flow invocation and evaluation index. Check the invocation count, implementation, algorithm, permitted parameters and complete encoded operand against the actual input. Equal values across invocations or a program-supplied verdict cannot establish provenance.
+- Check the output representation independently. Recompute deterministic outputs exactly. For randomized results, validate the observed parameters and verify the captured result against its input using those parameters. Trace that exact result to the immediate consumer. On error check propagation and absence of a substitute effect.
+- Keep captured inputs, outputs and sensitive parameters inside the protected verifier. Reports, diagnostics and artifacts **MUST NOT** expose captured credentials or digests. Record evidence references, occurrence and case IDs, findings and reasons.
+
+For each occurrence and run with a valid plan, apply the first matching row. Report every established violation and gap regardless of observation order.
+
+| Outcome | Condition |
+|---|---|
+| **Violated** | An expected case supplies complete, attributable evidence of a failed check, even if another check has a gap. Examples include an extra invocation, a substituted value or a failed independent comparison. |
+| **Unverified** | No failure is established and any gap remains, the checker is unavailable or no successful evaluation was verified. An untaken branch alone cannot establish success. |
+| **Satisfied for this run** | Coverage is exact, every required check passes and at least one successful evaluation was verified. Satisfaction covers only the observed cases and configuration. |
+
+[Worked example and migration](GASD_Tutorial.md#35-review-state-and-hash-transformations) · [GEP-11](../GEPS/GEP-11%3A%20Standard%20Annotation%20Semantics%20for%20STATUS%20and%20HASH.md)
 
 ---
 
@@ -1085,15 +1200,15 @@ GASD 1.2 analyzers **MUST** implement the following lint rules:
 | `LINT-007` | CONTRACT without a CASE, or CASE without THROWS or POSTCONDITION | Define at least one case and specify an outcome for each case | **Error** | Error |
 | `LINT-008` | DEPENDS_ON references non-existent step | Step must exist in same FLOW | **Error** | Error |
 | `LINT-009` | DEPENDS_ON creates circular dependency | Dependency graph must be acyclic | **Error** | Error |
-| `LINT-010` | Obligation identifier collision | AS identifiers must be unique | **Error** | Error |
-| `LINT-011` | Annotation without AS identifier | Add AS identifier — REQUIRED in 1.2 | **Error** | Info |
-| `LINT-012` | Annotation with env dependency but no ASSUMPTION | Add ASSUMPTION block | **Error** | Warning |
+| `LINT-010` | Obligation identifier collision within a file | Check all annotation sites, including nested expressions. | **Error** | Error |
+| `LINT-011` | Annotation without its own AS identifier | Add an alias at the annotation, including inside TRANSFORM. | **Error** | Info |
+| `LINT-012` | Environmental dependency without a valid ASSUMPTION | Link the affected occurrence explicitly. See [hash targets](#hash-assumption-targets). | **Error** | Warning |
 
 ---
 
 ## Appendix A: Formal EBNF Grammar
 
-The following is the formal Extended Backus-Naur Form (EBNF) grammar for GASD 1.2. See [§3.1](#31-executable-entry-point-entrypoint) for entry points, [§7.3](#73-step-result-expressions--result_ofstep-n) for step result resolution and typing, and [§9.3](#93-structured-invariant-verification) for structured invariant declarations and comparisons.
+The following is the formal Extended Backus-Naur Form (EBNF) grammar for GASD 1.2. See [§3.1](#31-executable-entry-point-entrypoint) for entry points, [§7.3](#73-step-result-expressions--result_ofstep-n) for step results, [§9.3](#93-structured-invariant-verification) for structured invariants and [§14.8](#148-status-and-hash-verification) for the restrictions on `@status` and `@hash`. The generic annotation production retains its version-dependent alias rule in §14.6.
 
 ```ebnf
 (* GASD Grammar *)
@@ -1173,7 +1288,7 @@ comparison_op   ::= "==" | "!=" | ">" | "<" | ">=" | "<="
 qualified_name ::= name_segment { "." name_segment }
 
 (* --- Flows --- *)
-flow_def      ::= "FLOW" identifier "(" [ param_list ] ")" [ "->" type_expr ] ":" indent
+flow_def      ::= "FLOW" identifier "(" [ param_list ] ")" [ "->" type_expr ] [ annotations ] ":" indent
                   { flow_step }
                   dedent
 
@@ -1192,8 +1307,9 @@ action        ::= "VALIDATE" expr asBinding
                 | "RETURN" expr
                 | "LOG" string_literal
 
-achieve_stmt  ::= "ACHIEVE" string_literal [ ":" achieve_body ] [ annotations ]
+achieve_stmt  ::= "ACHIEVE" string_literal [ [ status_annotation ] ":" achieve_body ] [ annotations ]
 achieve_body  ::= indent
+                  [ status_annotation ]
                   [ "POSTCONDITION" ":" indent { postcondition_expr } dedent ]
                   [ on_error_clause ]
                   [ "TIMEOUT" ":" duration_literal ]
@@ -1247,10 +1363,14 @@ model_def     ::= "MODEL" string_literal ":" indent
 model_type    ::= "TLA+" | "Alloy" | "Spin" | "Promela" | string_literal
 
 assumption_def ::= "ASSUMPTION" string_literal ":" indent
-                   [ "AFFECTS" ":" list_literal ]
+                   [ "AFFECTS" ":" assumption_targets ]
                    [ "CONSEQUENCE" ":" string_literal ]
                    dedent
                  | "ASSUMPTION" ":" string_literal
+assumption_targets ::= "[" assumption_target { "," assumption_target } "]"
+assumption_target  ::= identifier | "*" | hash_selector
+                     | "@" other_annotation_name [ "(" value_list ")" ]
+(* Section 9.2 requires explicit AFFECTS and CONSEQUENCE for a hash dependency. *)
 on_error_clause ::= "ON_ERROR" ":" action
 property      ::= identifier ( ":" | "=" ) value
 
@@ -1259,7 +1379,8 @@ expr          ::= arithmetic_expr { comparison_op arithmetic_expr }
 arithmetic_expr ::= product { ( "+" | "-" ) product }
 product       ::= power { ( "*" | "/" ) power }
 power         ::= term [ "^" power ]
-term          ::= "TRANSFORM" "(" value "," annotations ")"
+term          ::= hash_transform
+                | "TRANSFORM" "(" value "," other_annotation { other_annotation } ")"
                 | string_literal | number_literal | boolean_literal | "null" | "void"
                 | step_result_expr { "." name_segment }
                 | qualified_name [ "(" [ arg_list ] ")" ]
@@ -1278,7 +1399,13 @@ unsigned_integer ::= [0-9] { [0-9] }
 indent        ::= (* implied indentation increase *)
 dedent        ::= (* implied indentation decrease *)
 annotations   ::= annotation { annotation }
-annotation    ::= "@" identifier [ "(" value_list ")" ] [ "AS" identifier ]
+annotation    ::= status_annotation | other_annotation
+other_annotation ::= "@" other_annotation_name [ "(" value_list ")" ] [ "AS" identifier ]
+other_annotation_name ::= identifier  (* excluding the annotation names status and hash *)
+status_annotation ::= "@" "status" "(" [ "s" "=" ] string_literal ")" "AS" identifier
+hash_selector     ::= "@" "hash" "(" [ "algo" "=" ] string_literal ")"
+hash_annotation   ::= hash_selector "AS" identifier
+hash_transform    ::= "TRANSFORM" "(" value "," hash_annotation ")"
 value_list    ::= value { "," value }
 ```
 
@@ -1337,6 +1464,7 @@ Version 1.2 introduces **Formal Semantics, Contract Modeling, and Verification S
 - **Executable entry points.** Adds the optional `ENTRYPOINT` directive for standalone executables, with validation across all source files in a combined executable and rules for direct emission and native launchers. [GEP-8](../GEPS/GEP-8%3A%20GASD%201.2%20-%20Target-Independent%20Executable%20Entry%20Point.md)
 - **Step result expressions.** Defines the syntax and type checking for `result_of(step N)` and preserves the resolved producer and result type in the semantic AST. [GEP-9](../GEPS/GEP-9%3A%20GASD%201.2%20Step%20Result%20Expressions.md)
 - **Structured invariant verification.** A scoped invariant can declare typed evidence in `OBSERVE` and comparisons in `VERIFY`. A verifier distinguishes observed violations, evidence gaps and satisfaction for the run. [§9.3](#93-structured-invariant-verification) · [GEP-10](../GEPS/GEP-10%3A%20Structured%20Invariant%20Verification.md)
+- **Standard annotation semantics.** `@status` records design review metadata. `@hash` binds a typed `TRANSFORM` to its input, implementation assumption and consumer. [§14.8](#148-status-and-hash-verification) · [GEP-11](../GEPS/GEP-11%3A%20Standard%20Annotation%20Semantics%20for%20STATUS%20and%20HASH.md)
 
 ### Version 1.1.0
 
