@@ -8,8 +8,10 @@ GASD is a **Design Bridge Language** that connects upstream Requirements (SRS) t
 
 GASD is an evolving standard. The specifications and tutorials are organized by version, and the bundled examples target GASD 1.2.
 
-* **[GASD 1.2 (Latest)](./GASD-1.2/README.md)**
+* **[GASD 1.2 (Latest)](./GASD-1.2/README.md)** · [Version 1.2 changelog](./GASD-1.2/README.md#version-12)
+  * Defines [standard annotation semantics](./GASD-1.2/GASD_Specification.md#148-status-and-hash-verification). `@status` records design review metadata. `@hash` selects a typed operation inside `TRANSFORM`. [GEP-11](./GEPS/GEP-11%3A%20Standard%20Annotation%20Semantics%20for%20STATUS%20and%20HASH.md) · [Worked example and parser support](./GASD-1.2/GASD_Tutorial.md#35-review-state-and-hash-transformations)
   * Adds [structured invariant verification](./GASD-1.2/GASD_Specification.md#93-structured-invariant-verification). Scoped invariants can declare typed evidence with `OBSERVE` and compare it with `VERIFY`. [GEP-10](./GEPS/GEP-10%3A%20Structured%20Invariant%20Verification.md) · [Worked example and parser support](./GASD-1.2/GASD_Tutorial.md#1221-checking-observed-balances)
+  * Defines [step result expressions](./GASD-1.2/GASD_Specification.md#73-step-result-expressions--result_ofstep-n). `result_of(step N)` reads a numbered step's result and supports typed field access. [GEP-9](./GEPS/GEP-9%3A%20GASD%201.2%20Step%20Result%20Expressions.md)
   * Adds the optional `ENTRYPOINT` directive for selecting the startup flow of an executable. [GEP-8](./GEPS/GEP-8%3A%20GASD%201.2%20-%20Target-Independent%20Executable%20Entry%20Point.md)
   * Formalizes language semantics and adds interface contracts and verification support. [GEP-6](./GEPS/GEP-6%3A%20GASD%201.2%20%E2%80%94%20Formal%20Semantics%2C%20Contract%20Modeling%2C%20and%20Verification%20Support.md)
   * Defines contract validation, optional `WHEN` guards on behavior cases, and how to check observed calls. [GEP-7](./GEPS/GEP-7%3A%20GASD%201.2%20Contract%20Validation%20and%20Case%20Guards.md)

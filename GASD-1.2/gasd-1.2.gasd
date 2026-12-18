@@ -17,8 +17,8 @@ NAMESPACE: "org.gasd.core.v1_2"
 
 // --- 1. Design Decisions (Section 4) ---
 
-/// @status OFFICIAL
-DECISION "Self-Definition Level":
+/// This decision describes the reference definition.
+DECISION "Self-Definition Level" @status("OFFICIAL") AS SELF_DEFINITION_STATUS:
     CHOSEN: "Total Coverage"
     RATIONALE: "The .gasd file MUST be a 100% faithful representation of the MD specification."
     ALTERNATIVES: ["Partial Coverage", "Manual Documentation"]
@@ -63,8 +63,8 @@ TYPE ResultResult: // Correct syntax: Result<T> is handled by Parser, but here w
 
 TYPE Annotation:
     name: String
-    args: Optional<Map<String, Any>>
-    alias: Optional<String> // AS identifier (GASD 1.2)
+    args: Optional<Map<String, Any>> // Normalized only after validating the authored sequence
+    alias: Optional<String> // Required for each annotation in a valid 1.2 file
 
 TYPE Parameter:
     name: String
@@ -93,6 +93,7 @@ TYPE GasdDocument:
     resources: Optional<List<ResourceItem>>
     questions: Optional<List<Question>>
     approvals: Optional<List<Approval>>
+    resolved_annotations: Optional<List<ResolvedAnnotation>> // Every status and hash occurrence, §14.8
 
 /// The identity of the validated startup flow in its declaring document.
 TYPE ResolvedEntryPoint:
@@ -105,7 +106,6 @@ TYPE ExecutableDesign:
     entrypoint: Optional<ResolvedEntryPoint>
 
 // --- 4. Assumptions for Annotations with Environmental Dependencies (Section 9.2 / Section 14.7) ---
-// NOTE: Declared before StandardAnnotation to satisfy LINT-012 ordering requirements.
 
 ASSUMPTION "DI container configured correctly":
     AFFECTS: [GasdTranspiler]
@@ -243,7 +243,7 @@ TYPE AnnotationDef_algorithm:
 TYPE AnnotationDef_hash:
     name: "hash"
     category: "IMPLEMENTATION"
-    param_algo: "String"
+    param_algo: "Enum(bcrypt, sha256, sha512, argon2, scrypt, pbkdf2)" // Sole modifier of a String -> String TRANSFORM
 
 // 14.4 Metadata & Lifecycle Annotations
 TYPE AnnotationDef_trace:
@@ -254,7 +254,7 @@ TYPE AnnotationDef_trace:
 TYPE AnnotationDef_status:
     name: "status"
     category: "METADATA"
-    param_s: "Enum(DRAFT, REVIEW_REQUIRED, APPROVED, OFFICIAL)"
+    param_s: "Enum(DRAFT, REVIEW_REQUIRED, APPROVED, OFFICIAL)" // Case-sensitive review metadata, structural only
 
 TYPE AnnotationDef_agent_note:
     name: "agent_note"
@@ -407,19 +407,18 @@ TYPE ModelDefinition:
     verifies: List<String> // INVARIANT headers only. A model reference never declares checks.
     assumptions: Optional<List<String>>
 
-/// An environmental dependency declaration.
 TYPE AssumptionDefinition:
     name: String
     affects: List<String>
     consequence: String
+    hash_targets: Optional<List<HashAssumptionTarget>> // Resolved AFFECTS references, §9.2
 
-/// Defines the semantics of an annotation mapping.
 /// Every annotation in the Standard Annotation Library is defined by a semantic triple. §14.7
 TYPE SemanticTriple:
     annotation_name: String
     structural_predicate: String
-    runtime_contract: String
-    environmental_dependency: String
+    runtime_contract: Optional<String> // Absent for status
+    environmental_dependency: Optional<String> // Absent for status, required for hash
 
 /// A reference to a numbered step's result in the enclosing FLOW. §7.3
 TYPE StepReferenceNode:
@@ -437,14 +436,15 @@ TYPE FlowStep:
     number: Integer
     action: Enum(VALIDATE, ACHIEVE, CREATE, PERSIST, RETURN, LOG, ENSURE, MATCH, IF, UPDATE, APPLY, THROW)
     target: String
-    target_expression: Optional<Any> // Structured operand when it contains a step result
+    target_expression: Optional<Any> // Retains structured operands including step results and transforms
+    hash_transforms: Optional<List<HashTransform>> // All hash sites in this step, including nested expressions
     binding: Optional<String> // AS TYPE.X binding — REQUIRED for VALIDATE steps (GEP-5)
     postcondition: Optional<List<String>> // REQUIRED for ACHIEVE in 1.2
     on_error: Optional<String> // ON_ERROR clause — action to take on failure (e.g., THROW ErrorType). §7
     timeout: Optional<String> // TIMEOUT duration (e.g., "3000ms"). §7.1
     otherwise: Optional<String> // OTHERWISE clause for ENSURE steps (e.g., THROW ErrorType). §7
     depends_on: Optional<List<Integer>> // Explicit step dependencies
-    assignments: Optional<Map<String, Any>> // Retains structured step result expressions
+    assignments: Optional<Map<String, Any>> // Retains the expression producing each assigned value
     update_set: Optional<String>
     apply_to: Optional<String>
     match_construct: Optional<MatchConstruct>
@@ -594,6 +594,95 @@ TYPE InvariantVerificationResult:
     failures: List<InvariantFailure>
     evidence_gaps: List<String>
 
+// --- 9.1 Review metadata and typed hash transformations (Sections 7.4, 9.2, 10 and 14.8) ---
+
+TYPE AnnotationSourceSpan:
+    document_path: String
+    start_line: Integer
+    start_column: Integer
+    end_line: Integer
+    end_column: Integer
+
+/// The annotation starts at its @ token in the original document.
+TYPE AnnotationOccurrence:
+    design_revision: String
+    span: AnnotationSourceSpan
+
+TYPE AuthoredArgument:
+    key: Optional<String> // Absent for the positional form
+    literal_spelling: String
+    span: AnnotationSourceSpan
+
+/// Exactly one normalized key, selected by the annotation name.
+TYPE StandardAnnotationArguments:
+    s: Optional<Enum(DRAFT, REVIEW_REQUIRED, APPROVED, OFFICIAL)>
+    algo: Optional<Enum(bcrypt, sha256, sha512, argon2, scrypt, pbkdf2)>
+
+TYPE ResolvedAnnotation:
+    occurrence: AnnotationOccurrence
+    name: Enum(status, hash)
+    owner: String // Resolved element or expression identity
+    attachment: Enum(DECLARATION, FIELD, RESOURCE_ITEM, STEP, EXPRESSION)
+    alias: String
+    alias_span: AnnotationSourceSpan
+    authored_arguments: List<AuthoredArgument>
+    arguments: StandardAnnotationArguments
+
+/// One reference per hash target. A selector in AFFECTS creates no new annotation.
+TYPE HashAssumptionTarget:
+    assumption_span: AnnotationSourceSpan
+    authored_target: String
+    target_span: AnnotationSourceSpan
+    annotation_ref: AnnotationOccurrence
+
+/// Resolved operand tree. Children retain their original evaluation positions.
+TYPE ResolvedExpression:
+    kind: String
+    span: AnnotationSourceSpan
+    result_type: String
+    binding: Optional<String> // Resolved symbol, member, step or callee
+    literal: Optional<String> // Exact literal spelling
+    operator: Optional<String>
+    operands: List<ResolvedExpression>
+    annotation_ref: Optional<AnnotationOccurrence> // Nested hash transform
+
+TYPE HashTransform:
+    kind: "Transform"
+    span: AnnotationSourceSpan
+    flow: String
+    step_path: List<Integer>
+    annotation_ref: AnnotationOccurrence
+    operand: ResolvedExpression
+    result_type: "String"
+    consumer_path: List<String> // Resolved path from action to expression, including argument or operand positions
+
+/// Build inputs and run evidence are external to the source document.
+TYPE HashConfiguration:
+    annotation_ref: AnnotationOccurrence
+    implementation: String
+    variant: String
+    input_encoding: String
+    input_limits: String
+    parameter_policy: String
+    output_representation: String
+    verification_procedure: String
+
+TYPE HashEvaluation:
+    case_id: String
+    flow_invocation: String
+    evaluation_index: Integer
+    invocation_count: Integer
+    evidence_refs: List<String> // Protected operand, call, result or error, and consumer observations
+
+TYPE HashVerificationResult:
+    configuration: HashConfiguration
+    run_id: String
+    expected_cases: List<String>
+    evaluations: List<HashEvaluation>
+    outcome: Enum(VIOLATED, UNVERIFIED, SATISFIED_FOR_RUN)
+    failures: List<String>
+    evidence_gaps: List<String>
+
 /// A global ensure definition.
 TYPE EnsureDefinition:
     text: String
@@ -617,11 +706,25 @@ CONSTRAINT: "Verify both generated artifacts against the certified AST. Inconsis
 CONSTRAINT: "Before observing results, fix independent expected cases, sources, execution relationships and scope for the revision, occurrence and run. LOCAL covers the owner. GLOBAL requires correlated evidence across all declared enforcement points."
 CONSTRAINT: "An invalid or empty plan leaves the occurrence unverified. Evaluate only complete expected cases with valid provenance and each binding and field exactly once. Exclude duplicate, unexpected, incomplete or malformed cases and report every gap."
 CONSTRAINT: "A false predicate in a valid case means VIOLATED even with gaps elsewhere. Otherwise any gap means UNVERIFIED. Only exact nonempty coverage with every comparison true means SATISFIED_FOR_RUN."
-CONSTRAINT: "In the GASD 1.2 series, all annotations MUST include an AS identifier."
-CONSTRAINT: "AS obligation identifiers MUST be unique within file scope."
-CONSTRAINT: "AS obligation identifiers MUST match the pattern [A-Z][A-Z0-9_]*."
-CONSTRAINT: "In the GASD 1.2 series, missing AS identifier SHALL produce an error."
+CONSTRAINT: "In GASD 1.2 every annotation, including a modifier inside TRANSFORM, MUST have its own unquoted AS identifier matching [A-Z][A-Z0-9_]*. Missing aliases fail LINT-011. Collisions across any sites in one file fail LINT-010."
 CONSTRAINT: "In VERSION 1.1, missing AS identifiers are auto-generated deterministically from TYPE.field.annotation."
+CONSTRAINT: "Apply GEP-11 per declaring document for VERSION 1.2 and 1.2.0. Preserve 1.1 semantics for unversioned and 1.1 documents, including imports."
+CONSTRAINT: "Require exactly one nonempty string literal in parentheses for @status and @hash, positional or named s= and algo= respectively. Match names exactly and check the authored sequence before mapping. Reject duplicates, mixed forms, expressions, conversions and unknown keys."
+CONSTRAINT: "Preserve literal spelling and source spans. Decode once without trimming or Unicode normalization. Normalize only ASCII uppercase letters in algo to lowercase. Require the corresponding closed enum in StandardAnnotationArguments and omit the other key."
+CONSTRAINT: "Allow one @status per directly annotated declaration, field, resource item or step, including the first line of an ACHIEVE body before POSTCONDITION. Reject expression attachment. Absence leaves review unspecified. Never inherit or infer a state."
+CONSTRAINT: "A review state creates one structural claim only. It conveys no approval authority, reviewer evidence, validation guard, missing VALIDATE warning or runtime obligation. APPROVE.STATUS remains APPROVED or REJECTED."
+CONSTRAINT: "Each @hash occurrence MUST be the sole modifier of TRANSFORM in an executable FLOW expression. Reject @hash on fields, steps and declarations or within contract predicates, postconditions, invariants and annotation arguments."
+CONSTRAINT: "Resolve the single operand independently to non-optional String, preserving step references and path availability. Reject Any, null, unresolved inputs and coercions. The result is String. Check each consumer against that type."
+CONSTRAINT: "Resolve ASSUMPTION targets after collecting occurrences. A bare alias is file-local. Qualify imported aliases. A hash selector matches exactly one local normalized algorithm and creates no invocation or alias. Reject missing and ambiguous targets."
+CONSTRAINT: "Each hash MUST have an exact AFFECTS link and a nonempty CONSEQUENCE or fail LINT-012. Wildcards, owner names and prose cannot supply this link. Preserve each distinct assumption and its dependencies."
+CONSTRAINT: "A hash requires one complete supported target configuration for its algorithm. Block generation on missing or conflicting settings or unavailable implementation. Use the complete operand without trimming, normalization or truncation. Never substitute inputs, algorithms or outputs."
+CONSTRAINT: "Evaluate the operand once per active evaluation and invoke the configured operation once if the operand succeeds. Skip untaken paths. Propagate errors without a substitute effect. Use that invocation's result at the immediate consumer. Reading stored data never rehashes it."
+CONSTRAINT: "Resolve each annotation by revision, source document and @ position across imports. Retain its owner and alias. Each hash has exactly one HashTransform with expression attachment, resolved operand tree, enclosing step and exact consumer path."
+CONSTRAINT: "Report independent source errors at their spans and withhold certification. Recheck all occurrences against trusted source. Extract one structural claim per status or hash, one runtime claim per hash and each linked environmental assumption once. Bind the consumer to the same result."
+CONSTRAINT: "Reconstruct claims independently from the source-checked certified AST. Check both artifacts including coverage, references, types and dependencies. On mismatch or unsupported input withhold publication and preserve the last verified pair."
+CONSTRAINT: "For each hash fix revision, occurrence, configuration, run, distinct expected case IDs and observation points before collection. Require one independent trace per case. Exclude stale, unexpected, mixed and duplicate submissions and report all gaps."
+CONSTRAINT: "Correlate control flow, operand, actual input, algorithm, implementation, parameters, output or error and consumer per evaluation. Independently recompute deterministic results or verify the captured randomized result with allowed parameters. Expose only evidence references and outcomes."
+CONSTRAINT: "An invalid or empty hash plan is UNVERIFIED. Under a valid plan a demonstrated failure is VIOLATED even with other gaps. Otherwise any gap or no verified success means UNVERIFIED. Only complete passing coverage with a verified success is SATISFIED_FOR_RUN."
 CONSTRAINT: "Starting with VERSION 1.2, a document MAY use one ENTRYPOINT after CONTEXT and TARGET. Its unquoted identifier MUST name exactly one local top-level FLOW."
 CONSTRAINT: "The parser MUST preserve each ENTRYPOINT occurrence and its source line, and apply ordinary FLOW validation to the selected flow."
 CONSTRAINT: "Executable validation MUST allow zero or one ENTRYPOINT across distinct resolved documents, including transitive imports and every namespace. On duplicates, report the path and line of every declaration."
