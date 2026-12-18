@@ -112,27 +112,27 @@ ASSUMPTION "DI container configured correctly":
     CONSEQUENCE: "Components will not be resolved if DI container is misconfigured."
 
 ASSUMPTION "Thread pool size >= required concurrency":
-    AFFECTS: ["@async"]
+    AFFECTS: [AnnotationDef_async]
     CONSEQUENCE: "Async operations may block if thread pool is exhausted."
 
 ASSUMPTION "Encryption key management configured":
-    AFFECTS: ["@sensitive"]
+    AFFECTS: [AnnotationDef_sensitive]
     CONSEQUENCE: "Sensitive data may be exposed if encryption is not configured."
 
 ASSUMPTION "Auth service available":
-    AFFECTS: ["@authorized"]
+    AFFECTS: [AnnotationDef_authorized]
     CONSEQUENCE: "Authorization checks will fail if auth service is unavailable."
 
 ASSUMPTION "External service latency within bounds":
-    AFFECTS: ["@timeout"]
+    AFFECTS: [AnnotationDef_timeout]
     CONSEQUENCE: "TimeoutException behavior undefined if external service exceeds expected latency."
 
 ASSUMPTION "Cache infrastructure available":
-    AFFECTS: ["@cacheable"]
+    AFFECTS: [AnnotationDef_cacheable]
     CONSEQUENCE: "Caching will be bypassed if cache infrastructure is unavailable."
 
 ASSUMPTION "DB-level unique constraint exists":
-    AFFECTS: ["@unique"]
+    AFFECTS: [AnnotationDef_unique]
     CONSEQUENCE: "Uniqueness enforcement may be inconsistent without DB-level constraint."
 
 // --- 5. Standard Annotation Library (Section 14) ---
@@ -404,7 +404,7 @@ TYPE ModelDefinition:
     name: String
     type: String
     file: String
-    verifies: List<String>
+    verifies: List<String> // INVARIANT headers only. A model reference never declares checks.
     assumptions: Optional<List<String>>
 
 /// An environmental dependency declaration.
@@ -524,10 +524,75 @@ TYPE LintRule:
 TYPE ConstraintDefinition:
     text: String
 
-/// A global invariant definition.
+/// A scoped declaration. Prose invariants omit verification. Sections 9.1 and 9.3.
 TYPE InvariantDefinition:
     scope: Enum(LOCAL, GLOBAL)
     text: String
+    verification: Optional<InvariantVerification>
+
+/// Both lists are nonempty and in source order. All predicates must hold.
+TYPE InvariantVerification:
+    observations: List<InvariantObservation>
+    predicates: List<InvariantPredicate>
+
+TYPE InvariantSourceSpan:
+    document_path: String
+    start_line: Integer
+    start_column: Integer
+    end_line: Integer
+    end_column: Integer
+
+/// Source inventory identity survives imports and combined exports.
+TYPE InvariantOccurrence:
+    design_revision: String
+    owner: String
+    header: InvariantSourceSpan
+    has_verification: Boolean
+
+TYPE InvariantObservation:
+    binding_id: String // Unique within this occurrence
+    name: String
+    resolved_type: String
+    type_document: Optional<String> // Required for a resolved record definition
+    span: InvariantSourceSpan
+
+TYPE InvariantField:
+    name: String
+    span: InvariantSourceSpan
+
+TYPE InvariantReference:
+    binding_id: String
+    path: List<InvariantField> // Ordered resolved fields, empty for a scalar binding
+
+/// A reference or exactly one literal value matching scalar_type.
+TYPE InvariantOperand:
+    kind: Enum(REFERENCE, LITERAL)
+    scalar_type: Enum(Boolean, Integer, String)
+    reference: Optional<InvariantReference>
+    boolean_value: Optional<Boolean>
+    integer_value: Optional<Integer>
+    string_value: Optional<String>
+    span: InvariantSourceSpan
+
+TYPE InvariantPredicate:
+    left: InvariantOperand
+    operator: Enum(EQ, NE, LT, LE, GT, GE) // ==, !=, <, <=, >, >= respectively
+    operator_span: InvariantSourceSpan
+    right: InvariantOperand
+    result_type: "Boolean"
+    span: InvariantSourceSpan
+
+/// The case plan and capture sources are external to the GASD document.
+TYPE InvariantFailure:
+    case_id: String
+    predicate_span: InvariantSourceSpan
+
+TYPE InvariantVerificationResult:
+    occurrence: InvariantOccurrence
+    run_id: String
+    outcome: Enum(VIOLATED, UNVERIFIED, SATISFIED_FOR_RUN)
+    failures: List<InvariantFailure>
+    evidence_gaps: List<String>
 
 /// A global ensure definition.
 TYPE EnsureDefinition:
@@ -540,6 +605,18 @@ CONSTRAINT: "VALIDATE steps MUST include AS TYPE.X binding. Transpiler MUST erro
 CONSTRAINT: "In the GASD 1.2 series, ACHIEVE steps MUST include a POSTCONDITION block."
 CONSTRAINT: "In the GASD 1.2 series, IMPORT statements MUST have a corresponding CONTRACT definition."
 CONSTRAINT: "In the GASD 1.2 series, INVARIANT statements MUST specify LOCAL or GLOBAL scope."
+CONSTRAINT: "Only a top-level scoped GASD 1.2 INVARIANT may add exactly one nonempty OBSERVE block followed by exactly one nonempty VERIFY block. Invalid bodies block certified export and MUST NOT fall back to prose."
+CONSTRAINT: "MODEL.VERIFIES accepts only headers. A structured target MUST match uniquely by scope and description in the declaring document. Model consistency remains separate."
+CONSTRAINT: "OBSERVE names MUST be unique, case-sensitive and used. Exclude true, false, null and void. Resolve each type uniquely in the declaring document and its imports."
+CONSTRAINT: "Observations MUST be Boolean, signed 64-bit Integer, String or acyclic records of required supported fields with unique single-segment names. Check the entire record."
+CONSTRAINT: "Each VERIFY comparison MUST reference a local observation. Resolve every field from its record. Both operands MUST have the same scalar type. Reject self-comparisons, coercions and general expressions."
+CONSTRAINT: "Equality and inequality use strict Booleans, exact signed integers or decoded Unicode scalar sequences without normalization. Only integers allow ordering."
+CONSTRAINT: "A reference operand MUST carry only a resolved binding and path as its payload. A literal MUST carry exactly one value of its resolved scalar type. Preserve source spans, operand order and exact values."
+CONSTRAINT: "Check the body against the source or trusted inventory. Extract one complete conjunction per structured occurrence across imports, retaining the original document, header position and owner. Never select checks by description."
+CONSTRAINT: "Verify both generated artifacts against the certified AST. Inconsistent or unsupported checks MUST block publication and preserve any last verified pair. Artifact integrity alone gives no runtime verdict."
+CONSTRAINT: "Before observing results, fix independent expected cases, sources, execution relationships and scope for the revision, occurrence and run. LOCAL covers the owner. GLOBAL requires correlated evidence across all declared enforcement points."
+CONSTRAINT: "An invalid or empty plan leaves the occurrence unverified. Evaluate only complete expected cases with valid provenance and each binding and field exactly once. Exclude duplicate, unexpected, incomplete or malformed cases and report every gap."
+CONSTRAINT: "A false predicate in a valid case means VIOLATED even with gaps elsewhere. Otherwise any gap means UNVERIFIED. Only exact nonempty coverage with every comparison true means SATISFIED_FOR_RUN."
 CONSTRAINT: "In the GASD 1.2 series, all annotations MUST include an AS identifier."
 CONSTRAINT: "AS obligation identifiers MUST be unique within file scope."
 CONSTRAINT: "AS obligation identifiers MUST match the pattern [A-Z][A-Z0-9_]*."
@@ -558,6 +635,7 @@ CONSTRAINT: "A step result reference MUST resolve to exactly one numbered step i
 CONSTRAINT: "Semantic ASTs MUST preserve a step result as a StepReferenceNode with the step number, resolved producer, and resolved result type or an explicit unresolved type. Field access MUST retain the reference as its base and use the selected field's declared type."
 CONSTRAINT: "The producing operation or a POSTCONDITION on result establishes a step result's type. A check such as result != null establishes only non-nullness."
 CONSTRAINT: "Semantic validation MUST check a step-result RETURN operand against the FLOW's declared output type and report incompatible or unresolved types at the operand. A Void flow MAY complete by reaching the end of its body."
+// Enforcement points are the FLOW grammar in Parser.parse and the design checks in GasdTranspiler.validate_spec for every source document.
 INVARIANT GLOBAL: "A FLOW MUST NOT contain implementation code."
 ENSURE: "Result<T> MUST force explicit handling of error states."
 
@@ -597,6 +675,17 @@ COMPONENT GasdTranspiler @injectable AS TRANSPILER_INJECTABLE @status("OFFICIAL"
         validate_spec(doc_to_val: GasdDocument) -> List<Diagnostic>
         validate_executable(documents: List<GasdDocument>) -> Result<ExecutableDesign>
 
+/// A parse attempt exposes the grammar check to the following ENSURE step.
+TYPE SyntaxResult:
+    grammar_match: Boolean
+    ast: Optional<GasdDocument> // Required when grammar_match is true
+
+TYPE EnrichmentResult:
+    enriched: Boolean
+
+TYPE OptimizationResult:
+    optimized: Boolean
+
 /// The normative process for code generation.
 FLOW transpile_process(source: String, target: String) -> String:
     @error_strategy("Fail-Fast") AS TRANSPILE_ERROR_STRATEGY
@@ -605,12 +694,16 @@ FLOW transpile_process(source: String, target: String) -> String:
     2. ACHIEVE "Lexical Analysis"
         POSTCONDITION: result.tokens IS List
     3. ACHIEVE "Syntactic Parsing" @heuristic("Follow EBNF Grammar") AS PARSING_HEURISTIC
-        POSTCONDITION: result.ast IS Any
-    4. ENSURE grammar_match IS TRUE OTHERWISE THROW SyntaxError
+        POSTCONDITION: result IS SyntaxResult
+    4. ENSURE result_of(step 3).grammar_match == true OTHERWISE THROW SyntaxError
     5. ACHIEVE "Semantic Enrichment" // Apply annotations
-        POSTCONDITION: result.enriched == true
+        POSTCONDITION:
+            result IS EnrichmentResult
+            result.enriched == true
     6. ACHIEVE "Platform Optimization" @optimize("target-specific") AS PLATFORM_OPTIMIZE
-        POSTCONDITION: result.optimized == true
+        POSTCONDITION:
+            result IS OptimizationResult
+            result.optimized == true
     7. ACHIEVE "Apply the Code Generation strategy to the intermediate model and return the generated source" @algorithm(target) AS CODEGEN_ALGORITHM
         POSTCONDITION: result IS String
     8. RETURN result_of(step 7)

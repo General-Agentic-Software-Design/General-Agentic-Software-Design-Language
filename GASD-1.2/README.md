@@ -34,7 +34,7 @@ Standard natural language allows for "Agent Drift" — where the AI makes differ
 ## Documentation
 
 - The formal grammar and conformance rules are in the [specification](GASD_Specification.md).
-- The machine-readable metamodel includes directive, executable validation, and code-generation definitions. [Self-definition](gasd-1.2.gasd)
+- The [machine-readable metamodel](gasd-1.2.gasd) defines directives, executable validation, typed invariant checks, verification outcomes and code generation.
 - Learn the language with the [tutorial](GASD_Tutorial.md).
 - Browse the [GASD 1.2 examples](../examples/gasd-1.2), including the [user management service](../examples/gasd-1.2/user_management_v1_2.gasd) and the [multi-file order workflow](../examples/gasd-1.2/multi-file).
 - Read the rationale for the Design Bridge in the [Design Principles](../Design_Principles.md).
@@ -51,11 +51,14 @@ Standard natural language allows for "Agent Drift" — where the AI makes differ
 
 ### Version 1.2
 
+- **Structured invariant verification.** A `LOCAL` or `GLOBAL` invariant can declare typed inputs in `OBSERVE` and comparisons in `VERIFY`. A complete counterexample violates the check. Missing evidence leaves it unverified unless another valid case demonstrates a violation. Satisfaction covers only the planned cases in that run. Existing prose declarations remain valid. [Specification](GASD_Specification.md#93-structured-invariant-verification) · [Tutorial](GASD_Tutorial.md#1221-checking-observed-balances) · [GEP-10](../GEPS/GEP-10%3A%20Structured%20Invariant%20Verification.md)
 - **Executable entry points.** `ENTRYPOINT` optionally selects a local `FLOW` for startup. A combined executable can contain zero or one declaration across its source files and namespaces. Generators emit the flow directly in a compatible matching entry function or use a launcher to call it. [Specification](GASD_Specification.md#31-executable-entry-point-entrypoint) · [Tutorial](GASD_Tutorial.md#34-selecting-the-startup-flow-with-entrypoint) · [GEP-8](../GEPS/GEP-8%3A%20GASD%201.2%20-%20Target-Independent%20Executable%20Entry%20Point.md)
 - **Formal semantics, contract modeling, and verification.** Adds the `VERSION` directive, `POSTCONDITION` for `ACHIEVE`, `CONTRACT` blocks at `IMPORT` boundaries, `DEPENDS_ON` step mappings, scoped `INVARIANT`s, environmental `ASSUMPTION`s, `MODEL` references for TLA+ and Alloy, and `AS` obligation identifiers for annotations. It defines 12 lint rules and describes annotation semantics in terms of structural predicates, runtime contracts, and environmental dependencies. [GEP-6](../GEPS/GEP-6%3A%20GASD%201.2%20%E2%80%94%20Formal%20Semantics%2C%20Contract%20Modeling%2C%20and%20Verification%20Support.md)
 - **Contract validation and case guards.** Contracts must match the interface signature and declare at least one behavior case. Each case must specify a `POSTCONDITION` or `THROWS`, and `LINT-007` flags missing cases or outcomes. Optional `WHEN` guards determine which cases apply to the supplied inputs. A verifier checks the observed outcome against eligible cases and reports it as unverified when a case could match but evidence is missing. [GEP-7](../GEPS/GEP-7%3A%20GASD%201.2%20Contract%20Validation%20and%20Case%20Guards.md) · [Contract rules and guarded example](GASD_Specification.md#61-contract-modeling--contract-gasd-12-addition)
 
 The bundled inventory service shows success and failure cases for `release_stock`, including the observable effect of a repeated release. [Inventory service example](../examples/gasd-1.2/multi-file/inventory_service.gasd)
+
+**Parser compatibility.** Run `gasd_parser --ast-sem GASD-1.2/gasd-1.2.gasd` from the repository root to validate the metamodel. Version 2.2.19 accepts the metamodel's type definitions and constraints but rejects the new `OBSERVE` and `VERIFY` syntax in design files.
 
 GEP-7 records that `gasd_parser` 2.1.6 accepted guarded contracts while omitting `WHEN` guards from the AST. The proposal lists guard preservation, stricter static validation, and runtime call checks as follow-up work.
 

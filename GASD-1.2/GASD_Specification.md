@@ -614,12 +614,12 @@ STRATEGY sort_users:
 
 ## 9. Constraints & Invariants
 
-Rules the generated code **MUST** obey globally. A Transpiler **SHALL** validate these constraints during the design-time check.
+A transpiler **MUST** validate declarations at design time. An invariant applies within its declared scope. A [structured invariant](#93-structured-invariant-verification) also specifies which observations a verifier needs to check the property at runtime.
 
 ```gasd
 CONSTRAINT: "Use Dependency Injection for all external services"
 CONSTRAINT: "All public methods must have input validation"
-INVARIANT: "Account balance must never be negative"
+INVARIANT LOCAL: "Account balance must never be negative"
 ENSURE: "All database operations are within a transaction"
 ```
 
@@ -631,7 +631,7 @@ In `VERSION 1.2` files, the `INVARIANT` construct **MUST** include an explicit s
 // Component-scoped: verified within this component's boundary
 INVARIANT LOCAL: "Account balance must never be negative"
 
-// System-scoped: verified across all components and entry points
+// Enforcement points are registration, profile edits, admin imports and the database unique index.
 INVARIANT GLOBAL: "User email must be unique in the system at all times"
 ```
 
@@ -644,6 +644,7 @@ INVARIANT GLOBAL: "User email must be unique in the system at all times"
 - In `VERSION 1.2` files: scope qualifier is **REQUIRED** — `INVARIANT` without `LOCAL` or `GLOBAL` **SHALL** produce an error
 - In `VERSION 1.1` files: missing scope qualifier **SHALL** default to `LOCAL`
 - `GLOBAL` invariants **MUST** include a GASD-level comment identifying all enforcement points
+- Both scopes allow a prose header alone or the complete pair of blocks in [§9.3](#93-structured-invariant-verification) in GASD 1.2. Structured checks preserve the enforcement requirements of `LINT-006` and the [external model rules](#121-external-model-integration--model-gasd-12-addition).
 
 ### 9.2 Explicit Assumptions — `ASSUMPTION` *(GASD 1.2 addition)*
 
@@ -664,7 +665,87 @@ ASSUMPTION "Payment gateway responds within 3000ms":
 - Each ASSUMPTION **MUST** specify which annotations or components it `AFFECTS`
 - `CONSEQUENCE` is **REQUIRED** — it describes the failure mode if the assumption is violated
 - Annotations with environmental dependencies **MUST** have a corresponding `ASSUMPTION` block
+
+### 9.3 Structured Invariant Verification
+
+A top-level `INVARIANT LOCAL` or `INVARIANT GLOBAL` in GASD 1.2 **MAY** declare typed evidence in `OBSERVE` and comparisons in `VERIFY`. All comparisons must hold for each required case. The description explains the property. The blocks define the check.
+
+```gasd
+VERSION 1.2
+CONTEXT: "Check receipts for accepted transfers"
+TARGET: "Payment service"
+NAMESPACE: "example.payments"
+
+TYPE TransferReceipt:
+    transfer_id: String
+    amount_cents: Integer
+
+INVARIANT LOCAL: "The receipt has a nonempty transfer ID and the requested amount"
+    OBSERVE:
+        requested_cents: Integer
+        receipt: TransferReceipt
+    VERIFY:
+        receipt.transfer_id != ""
+        receipt.amount_cents == requested_cents
 ```
+
+For each planned transfer, an independent observer records the request amount and the receipt from that transfer. A complete receipt with the wrong amount is a counterexample. A missing receipt leaves an evidence gap. A claim about whether the service emitted a receipt requires an independent observation of emission or absence.
+
+#### Declaration and type checking
+
+- The header **MUST** have explicit scope (`LINT-003`). A body **MUST** contain exactly one nonempty `OBSERVE` followed by exactly one nonempty `VERIFY`. Each header, block label, binding and comparison occupies a separate logical line. Blank lines and comments supply no entries. `OBSERVE` and `VERIFY` are contextual keywords only in block-label positions. See [Appendix A](#appendix-a-formal-ebnf-grammar).
+- A validator **MUST** reject bodies in GASD 1.1, on model references or outside a top-level invariant. Prose declarations and their export shapes retain their existing version rules, including the 1.1 default scope. A tool **MUST NOT** discard an unsupported or malformed body or reinterpret it as prose. Syntax and static errors **MUST** identify the declaration and offending token or missing construct's position and prevent certified export.
+- Binding names **MUST** be unique, case-sensitive single `name_segment` values within the declaration. The names `true`, `false`, `null` and `void` are unavailable as binding names. Every binding **MUST** be used. Resolve each type uniquely to a supported scalar or a record visible through the declaring document's namespace and imports. Import order cannot resolve ambiguity.
+- A record **MUST** be an acyclic `TYPE` with required fields of supported scalar or record types. Each field name **MUST** be a unique single `name_segment` within its record. Check every field recursively, including unused fields. Reject optional or nullable fields, collections, literal types, enums, `Any`, unresolved types and all other unsupported types.
+- A path starts at a binding in this declaration. Each dot selects a declared field of the preceding record. The path **MUST** end at a scalar. A scalar binding alone is a path. Flows, imports and other invariants introduce no implicit values. Bare `true` and `false` are Boolean literals.
+- Each comparison **MUST** have one operator and two operands of the same scalar type. At least one operand **MUST** be a path. Reject comparisons of a path with itself, general expressions, calls, arithmetic, assignments, chained comparisons, quoted predicates and coercions. Two distinct paths may have equal values.
+
+The following subset of [§5.1](#51-strict-type-semantics) applies equally to literals, captured values, exports and generated checks.
+
+| Type | Operators | Required semantics |
+|---|---|---|
+| `Boolean` | `==`, `!=` | Only `true` and `false` are valid. |
+| `Integer` | `==`, `!=`, `<`, `<=`, `>`, `>=` | Exact signed comparison from −2⁶³ to 2⁶³−1 inclusive. Reject wider ranges and out-of-range values. Never round, wrap or clamp. |
+| `String` | `==`, `!=` | Valid UTF-8 at text boundaries. Compare decoded Unicode scalar sequences exactly, preserving case, whitespace and normalization form. |
+
+#### Semantic AST and extraction
+
+Within a design revision, the resolved source document, header position and declaring owner identify one occurrence. Importing the same declaration through multiple paths **MUST** yield one obligation with its original owner. Equal descriptions at distinct positions **MUST** remain separate.
+
+The semantic AST **MUST** preserve the occurrence, scope, description and source span. Only structured declarations have a `verification` object. Its two nonempty arrays retain source order.
+
+| Member | Required content |
+|---|---|
+| `observations` | Each binding's ID, unique within this occurrence, its name, resolved type and span. A record reference identifies its defining document and type. |
+| `predicates` | Each comparison's left and right operands in order, operator and operator span, Boolean result type and comparison span. |
+
+Each operand **MUST** preserve its resolved scalar type, source span and exactly one of the following forms.
+
+- A reference contains the binding ID and an ordered path of resolved fields with their spans. A scalar binding has an empty field path.
+- A literal contains its scalar kind and exact value.
+
+An extractor **MUST** check declaration form against the original source or a trusted inventory bound to that revision. Absence of `verification` alone cannot establish prose. Recheck binding IDs, paths, types, operators and values against the declaration. Extract one conjunction of all predicates per structured occurrence. A prose observer selected by wording **MUST NOT** override or supplement it.
+
+If declaration form is unknown, copies conflict, a body is missing or spurious, or checks are malformed or unsupported, the tool **MUST** report the cause at the occurrence, withhold new artifacts and preserve any last verified pair. For a proof obligation tree and proof artifact, the pair verifier **MUST** independently reconstruct the obligations from the certified AST and compare both artifacts against them. Preserve occurrence coverage, owner, scope, binding identities, paths, types, operand order, operators, values and the entire conjunction. The generated claim **MUST** require a valid nonempty plan and complete passing evidence. Successful extraction or pair verification establishes no runtime verdict.
+
+#### Evidence and outcomes
+
+Before collecting results, the harness **MUST** fix an inspectable plan for each occurrence and run. The plan is external to GASD. It records the revision, occurrence, owner, scope, run ID, expected case IDs and source of each binding per case. It specifies which observations share an execution, which require distinct executions and which inputs, configurations or initial states must match. Derive the cases and expected values independently of the program under test.
+
+1. An absent, untrusted, empty or ambiguous plan, including duplicate expected IDs, makes the occurrence **unverified**. No case can be attributed to it reliably.
+2. For `LOCAL`, collect evidence within the declaring owner's component. For `GLOBAL`, map all enforcement points in the §9.1 comment to required evidence across the system. Correlate measurements across points within the same case. An omitted point is a coverage gap. Independently valid cases can still establish violations.
+3. Group submissions by case ID before evaluation. Require exactly one complete submission per expected case. Missing, unexpected or duplicate submissions are gaps. Exclude unexpected cases and every copy of a duplicated case.
+4. Independently check each capture's source, revision, occurrence, boundary, case, run and execution relationships. Any observed provenance field **MUST** agree with the independent record. Reject evidence from another run, reused executions where independent repeats are required, mismatched inputs where equality is required, and candidate-supplied verdicts or labels offered as proof of provenance.
+5. Require every binding and every record field exactly once, recursively. Reject extra, duplicate, absent, null, ill-typed or out-of-range data before conversion can hide duplicates or lose precision. Never fill gaps with defaults. Any invalid capture excludes the whole case, even if another field suggests a failure.
+6. Evaluate all comparisons for each valid case. Report every failure by occurrence, case ID and comparison span, and report every evidence gap. Apply the first matching row below to each occurrence and run.
+
+| Outcome | Condition |
+|---|---|
+| **Violated** | A comparison is false in a complete, valid expected case. Gaps in other cases do not erase this counterexample. |
+| **Unverified** | No valid counterexample was observed and the plan is invalid or a gap remains. |
+| **Satisfied for this run** | The plan is valid and nonempty, coverage is exact and all comparisons hold in every expected case. |
+
+Satisfaction covers only the specified checks and observed cases. [Worked example](GASD_Tutorial.md#1221-checking-observed-balances) · [GEP-10](../GEPS/GEP-10%3A%20Structured%20Invariant%20Verification.md)
 
 ### Testability Constraints
 
@@ -782,6 +863,8 @@ RESOURCES:
 ### 12.1 External Model Integration — `MODEL` *(GASD 1.2 addition)*
 
 A `MODEL` block allows GASD files to reference external formal verification models. In `VERSION 1.2` files, a `MODEL` block is **REQUIRED** when a GASD file contains `INVARIANT GLOBAL` statements that involve distributed or cross-service properties.
+
+Each `VERIFIES` entry **MUST** end at the invariant header. It creates no second declaration or runtime obligation. A reference to a [structured invariant](#93-structured-invariant-verification) **MUST** match its scope and decoded description uniquely in the declaring document. Reject ambiguous matches involving a structured declaration. Model consistency and runtime verification are separate obligations.
 
 ```gasd
 MODEL "Payment Saga Correctness":
@@ -1010,7 +1093,7 @@ GASD 1.2 analyzers **MUST** implement the following lint rules:
 
 ## Appendix A: Formal EBNF Grammar
 
-The following is the formal Extended Backus-Naur Form (EBNF) grammar for GASD 1.2. Entry-point version, placement, and validation rules are defined in [§3.1](#31-executable-entry-point-entrypoint). Step result resolution and typing are defined in [§7.3](#73-step-result-expressions--result_ofstep-n).
+The following is the formal Extended Backus-Naur Form (EBNF) grammar for GASD 1.2. See [§3.1](#31-executable-entry-point-entrypoint) for entry points, [§7.3](#73-step-result-expressions--result_ofstep-n) for step result resolution and typing, and [§9.3](#93-structured-invariant-verification) for structured invariant declarations and comparisons.
 
 ```ebnf
 (* GASD Grammar *)
@@ -1141,8 +1224,18 @@ constraint    ::= "CONSTRAINT" ":" string_literal
                 | invariant_def
                 | "ENSURE" ":" string_literal
 
-invariant_def ::= "INVARIANT" [ scope_qualifier ] ":" string_literal
 scope_qualifier ::= "LOCAL" | "GLOBAL"
+invariant_header ::= "INVARIANT" [ scope_qualifier ] ":" string_literal
+invariant_def    ::= invariant_header [ invariant_checks ]
+invariant_ref    ::= invariant_header
+invariant_checks ::= indent
+                     "OBSERVE" ":" indent observation { observation } dedent
+                     "VERIFY" ":" indent predicate { predicate } dedent
+                     dedent
+observation      ::= name_segment ":" qualified_name
+predicate        ::= operand comparison_op operand
+operand          ::= boolean_literal | string_literal | integer_literal | qualified_name
+integer_literal  ::= [ "-" ] unsigned_integer
 
 model_def     ::= "MODEL" string_literal ":" indent
                   "TYPE" ":" model_type
@@ -1152,7 +1245,6 @@ model_def     ::= "MODEL" string_literal ":" indent
                   dedent
 
 model_type    ::= "TLA+" | "Alloy" | "Spin" | "Promela" | string_literal
-invariant_ref ::= invariant_def | "INVARIANT" scope_qualifier ":" string_literal
 
 assumption_def ::= "ASSUMPTION" string_literal ":" indent
                    [ "AFFECTS" ":" list_literal ]
@@ -1222,9 +1314,7 @@ The postcondition observes standard output. `line_count` counts newline-terminat
 
 ## Appendix C: Full Document Example
 
-This example demonstrates a complete **User Management Service** using all GASD primitives in a single file.
-
-See: [examples/user_management.gasd](examples/user_management.gasd)
+The [User Management Service](../examples/gasd-1.2/user_management_v1_2.gasd) illustrates a prose `INVARIANT LOCAL`, annotation identifiers and flow postconditions. For a structured alternative, see [§9.3](#93-structured-invariant-verification).
 
 ---
 
@@ -1246,6 +1336,7 @@ Version 1.2 introduces **Formal Semantics, Contract Modeling, and Verification S
 - **Linting Engine** (EPIC 9): 12 mandatory lint rules with version-aware severity (Error in 1.2, Warning in 1.1).
 - **Executable entry points.** Adds the optional `ENTRYPOINT` directive for standalone executables, with validation across all source files in a combined executable and rules for direct emission and native launchers. [GEP-8](../GEPS/GEP-8%3A%20GASD%201.2%20-%20Target-Independent%20Executable%20Entry%20Point.md)
 - **Step result expressions.** Defines the syntax and type checking for `result_of(step N)` and preserves the resolved producer and result type in the semantic AST. [GEP-9](../GEPS/GEP-9%3A%20GASD%201.2%20Step%20Result%20Expressions.md)
+- **Structured invariant verification.** A scoped invariant can declare typed evidence in `OBSERVE` and comparisons in `VERIFY`. A verifier distinguishes observed violations, evidence gaps and satisfaction for the run. [§9.3](#93-structured-invariant-verification) · [GEP-10](../GEPS/GEP-10%3A%20Structured%20Invariant%20Verification.md)
 
 ### Version 1.1.0
 

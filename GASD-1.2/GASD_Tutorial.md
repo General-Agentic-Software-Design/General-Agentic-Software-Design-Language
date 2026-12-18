@@ -248,8 +248,7 @@ TYPE Transaction:
     cost: Shared.Money  // <-- Using imported type
 ```
 
-- [examples/multi_doc_system/shared_types.gasd](../examples/multi_doc_system/shared_types.gasd)
-- [examples/multi_doc_system/payment_service.gasd](../examples/multi_doc_system/payment_service.gasd)
+For a complete GASD 1.2 design, compare the [common types](../examples/gasd-1.2/multi-file/common_types.gasd) with their use in the [payment service](../examples/gasd-1.2/multi-file/payment_service.gasd).
 
 ### 4.3 Defining CONTRACTs at IMPORT Boundaries *(GASD 1.2 addition)*
 
@@ -310,7 +309,7 @@ FLOW next_clicked(current_state: WizardState, input: FormData):
 
 The agent generates the State Machine logic (Redux/Zustand), while the frontend team (or agent) builds the UI components to *render* that state.
 
-See the full example: [examples/onboarding_wizard.gasd](../examples/onboarding_wizard.gasd)
+See the [GASD 1.1 onboarding wizard](../examples/gasd-1.1/onboarding_wizard.gasd) for the original design.
 
 ---
 
@@ -422,7 +421,7 @@ FLOW send_alert(request):
 
 ### 8.5 Adding GASD 1.2 Constructs: Verification and Rigor
 
-Now let's upgrade our notification service with GASD 1.2 features to guarantee verification and strict behavioral contracts.
+Now add the notification service's assumptions, delivery requirements and provider contract. The declarations describe what a verifier should check. A delivery claim also needs evidence from each enforcement point.
 
 ```gasd
 VERSION 1.2
@@ -434,7 +433,7 @@ ASSUMPTION "Push Notification Provider has 99.9% uptime":
     AFFECTS: [NotificationService.send_alert]
     CONSEQUENCE: "Alerts may be dropped if provider is down"
 
-// 2. Add an INVARIANT with explicit scope
+// 2. Enforcement points are send_alert, both provider callbacks and the delivery audit table.
 INVARIANT GLOBAL: "High priority alerts must never be silently dropped"
 
 // 3. Define a CONTRACT for our external dependency
@@ -492,25 +491,25 @@ By adding these constructs:
 
 ## 9. Comprehensive GASD Examples
 
-The following examples include detailed **Step-by-Step Breakdowns** within the files themselves to help you understand the design intent.
+Start with the [GASD 1.2 examples](../examples/gasd-1.2). Compare the [prose invariant in the transfer service](../examples/gasd-1.2/secure_financial_transfer.gasd#L32) with the [structured balance check](#1221-checking-observed-balances). The examples below use the earlier GASD 1.1 syntax.
 
-### 7.1 Basic Foundations
+### 9.1 Basic Foundations
 
-1. **Hello World**: [hello_world.gasd](../examples/hello_world.gasd) - Minimal valid GASD file.
-2. **Binary Search**: [binary_search.gasd](../examples/binary_search.gasd) - Pure algorithmic logic with constraints.
-3. **Discount Calculation**: [discount_calculation.gasd](../examples/discount_calculation.gasd) - Simple business logic branching.
+1. **Hello World**: [hello_world.gasd](../examples/gasd-1.1/hello_world.gasd) - Minimal valid GASD file.
+2. **Binary Search**: [binary_search.gasd](../examples/gasd-1.1/binary_search.gasd) - Pure algorithmic logic with constraints.
+3. **Discount Calculation**: [discount_calculation.gasd](../examples/gasd-1.1/discount_calculation.gasd) - Simple business logic branching.
 
-### 7.2 Service Design Patterns
+### 9.2 Service Design Patterns
 
-1. **User Registration**: [user_registration.gasd](../examples/multi_doc_dep/user_registration.gasd) - CRUD service with validation.
-2. **E-commerce Checkout**: [ecommerce_checkout.gasd](../examples/ecommerce_checkout.gasd) - Dependency injection and persistence.
-3. **User Management System**: [user_management.gasd](../examples/multi_doc_dep/user_management.gasd) - Full microservice with global architectural rules.
+1. **User Registration**: [user_registration.gasd](../examples/gasd-1.1/multi_doc_dep/user_registration.gasd) - CRUD service with validation.
+2. **E-commerce Checkout**: [ecommerce_checkout.gasd](../examples/gasd-1.1/ecommerce_checkout.gasd) - Dependency injection and persistence.
+3. **User Management System**: [user_management.gasd](../examples/gasd-1.1/multi_doc_dep/user_management.gasd) - Full microservice with global architectural rules.
 
-### 7.3 Advanced Distributed Systems
+### 9.3 Advanced Distributed Systems
 
-1. **Distributed SAGA Transaction**: [saga_transaction.gasd](../examples/saga_transaction.gasd) - Handling distributed failure with compensation.
-2. **Raft Consensus (Lite)**: [raft_consensus.gasd](../examples/raft_consensus.gasd) - Strict state machine implementation.
-3. **Autonomous Drone Navigation**: [drone_navigation.gasd](../examples/drone_navigation.gasd) - Human-in-the-Loop safety systems.
+1. **Distributed SAGA Transaction**: [saga_transaction.gasd](../examples/gasd-1.1/saga_transaction.gasd) - Handling distributed failure with compensation.
+2. **Raft Consensus (Lite)**: [raft_consensus.gasd](../examples/gasd-1.1/raft_consensus.gasd) - Strict state machine implementation.
+3. **Autonomous Drone Navigation**: [drone_navigation.gasd](../examples/gasd-1.1/drone_navigation.gasd) - Human-in-the-Loop safety systems.
 
 ---
 
@@ -560,7 +559,7 @@ The machine-readable self-definition provides the metamodel for GASD 1.2. [Offic
 
 ## 12. Formal Verification Support (GASD 1.2)
 
-One of the largest additions in GASD 1.2 is structural support for formal semantics and decidable correctness. To use GASD as a rigorous architectural contract, you can enforce the following guarantees:
+GASD 1.2 lets you declare what the environment must provide, where a rule applies and which observations would demonstrate a violation. A validator checks the design. A runtime verifier checks the evidence from a run.
 
 ### 12.1 Explicit Assumptions
 
@@ -574,15 +573,56 @@ ASSUMPTION "Payment gateway responds within 3000ms":
 
 ### 12.2 Scoped Invariants
 
-`INVARIANT` rules now require an explicit scope (`LOCAL` or `GLOBAL`) to definitively dictate how thoroughly they must be enforced.
+Choose `LOCAL` for a rule inside one component and `GLOBAL` for a system-wide rule. Every `GLOBAL` declaration needs a comment naming all enforcement points, including database constraints and administrative paths where applicable.
 
 ```gasd
 // Component-scoped: verified within this component's boundary
 INVARIANT LOCAL: "Account balance must never be negative"
 
-// System-scoped: verified across all entries, DBs, and admin paths
+// Enforcement points are registration, profile edits, admin imports and the database unique index.
 INVARIANT GLOBAL: "User email must be unique in the system at all times"
 ```
+
+These prose declarations remain valid. A verifier needs a way to check the text, such as an existing observer. To specify a check directly, add both blocks below.
+
+#### 12.2.1 Checking observed balances
+
+Suppose you want to check account balances after each withdrawal in a test run. The first rule above says “never.” A finite test can establish what happened at the observations it covers. Give the check a description that makes that limit clear.
+
+```gasd
+VERSION 1.2
+CONTEXT: "Account balances after withdrawals"
+TARGET: "Ledger service"
+NAMESPACE: "example.ledger"
+
+TYPE BalanceSnapshot:
+    balance_cents: Integer
+    currency: String
+
+INVARIANT LOCAL: "Each observed withdrawal leaves a nonnegative balance in the requested currency"
+    OBSERVE:
+        requested_currency: String
+        after: BalanceSnapshot
+    VERIFY:
+        after.balance_cents >= 0
+        after.currency == requested_currency
+```
+
+1. **Plan the cases.** Before running the service, list the withdrawal IDs and requested currencies from your test fixtures. Use a different case ID for each withdrawal. If you build this list from the responses, a missing response disappears from the check.
+2. **Collect the evidence.** Supply `requested_currency` from the fixture. Have an independent observer read `after` from the ledger after the same withdrawal. Associate each capture with its run, case and source. A zero balance is valid data. A missing balance leaves the whole case incomplete.
+3. **Read the result.** Both comparisons must hold. Try the following runs with two planned withdrawals, A and B, both in USD.
+
+| A after withdrawal | B after withdrawal | Outcome | Reason |
+|---|---|---|---|
+| 500 USD | 0 USD | Satisfied for this run | Both complete snapshots pass. |
+| 500 USD | 0 EUR | Violated | The second currency differs from the request. |
+| 500 USD | Missing | Unverified | The verifier cannot check B. |
+| −1 USD | Missing | Violated | A is a counterexample. The verifier also reports the gap for B. |
+| −1 with currency missing | 0 USD | Unverified | A is incomplete, so neither comparison for A can be evaluated. |
+
+Use a separate comparison on each line. You can compare two paths or a path and a literal of the same type. Only integers support ordering. An expression such as `after.balance_cents >= "0"` fails validation because the quoted value is a string. For a global check, plan evidence for every enforcement point and correlate observations from the same case.
+
+**Tool support.** `gasd_parser` 2.2.19 can validate the [GASD 1.2 metamodel](gasd-1.2.gasd), but rejects the indented invariant body in this example. Use a parser, extractor and verifier that preserve both blocks before migrating a prose check. Keep the original observer until the new check covers the same cases and failure modes. See the [full rules in §9.3](GASD_Specification.md#93-structured-invariant-verification).
 
 ### 12.3 Obligation Identifiers (`AS`)
 
@@ -608,6 +648,8 @@ MODEL "Payment Saga Correctness":
     ASSUMPTIONS:
         "Network partitions resolve within retry budget"
 ```
+
+Inside `VERIFIES`, include only the invariant header. Put `OBSERVE` and `VERIFY` on the top-level declaration. For a structured invariant, the scope and description must identify one declaration in the same document. The model check and the check on captured evidence have separate outcomes.
 
 ---
 
@@ -674,4 +716,4 @@ FLOW process_order(order):
 
 1. Explore the [GASD Specification](GASD_Specification.md) for a full keyword list.
 2. Try generating code from your first GASD file!
-3. Check out the [Operational Concerns Example](../examples/operational_concerns.gasd) for production-scale design patterns.
+3. Review the [GASD 1.1 operational concerns example](../examples/gasd-1.1/operational_concerns.gasd) for production design patterns.
