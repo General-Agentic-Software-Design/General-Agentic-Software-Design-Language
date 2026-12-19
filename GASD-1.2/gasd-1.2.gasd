@@ -654,7 +654,7 @@ TYPE HashTransform:
     annotation_ref: AnnotationOccurrence
     operand: ResolvedExpression
     result_type: "String"
-    consumer_path: List<String> // Resolved path from action to expression, including argument or operand positions
+    consumer_path: List<String> // Ordered structural path from the action to this expression
 
 /// Build inputs and run evidence are external to the source document.
 TYPE HashConfiguration:
@@ -667,12 +667,27 @@ TYPE HashConfiguration:
     output_representation: String
     verification_procedure: String
 
+/// The harness fixes this plan before collection. The configuration identifies the occurrence and revision.
+TYPE HashVerificationPlan:
+    configuration: HashConfiguration
+    run_id: String
+    expected_cases: List<String>
+    observation_points: List<String>
+
+/// A trace can establish that a branch was untaken even when it has no evaluations.
+TYPE HashCaseTrace:
+    annotation_ref: AnnotationOccurrence
+    run_id: String
+    case_id: String
+    control_flow_ref: String
+    evaluations: List<HashEvaluation>
+
 TYPE HashEvaluation:
     case_id: String
     flow_invocation: String
     evaluation_index: Integer
     invocation_count: Integer
-    evidence_refs: List<String> // Protected operand, call, result or error, and consumer observations
+    evidence_refs: List<String> // References to protected operand, call, result or error, and consumer observations
 
 TYPE HashVerificationResult:
     configuration: HashConfiguration
@@ -711,19 +726,26 @@ CONSTRAINT: "In VERSION 1.1, missing AS identifiers are auto-generated determini
 CONSTRAINT: "Apply GEP-11 per declaring document for VERSION 1.2 and 1.2.0. Preserve 1.1 semantics for unversioned and 1.1 documents, including imports."
 CONSTRAINT: "Require exactly one nonempty string literal in parentheses for @status and @hash, positional or named s= and algo= respectively. Match names exactly and check the authored sequence before mapping. Reject duplicates, mixed forms, expressions, conversions and unknown keys."
 CONSTRAINT: "Preserve literal spelling and source spans. Decode once without trimming or Unicode normalization. Normalize only ASCII uppercase letters in algo to lowercase. Require the corresponding closed enum in StandardAnnotationArguments and omit the other key."
-CONSTRAINT: "Allow one @status per directly annotated declaration, field, resource item or step, including the first line of an ACHIEVE body before POSTCONDITION. Reject expression attachment. Absence leaves review unspecified. Never inherit or infer a state."
-CONSTRAINT: "A review state creates one structural claim only. It conveys no approval authority, reviewer evidence, validation guard, missing VALIDATE warning or runtime obligation. APPROVE.STATUS remains APPROVED or REJECTED."
-CONSTRAINT: "Each @hash occurrence MUST be the sole modifier of TRANSFORM in an executable FLOW expression. Reject @hash on fields, steps and declarations or within contract predicates, postconditions, invariants and annotation arguments."
+CONSTRAINT: "Allow at most one @status per directly annotated declaration, field, resource item or step. A step block belongs to its step. Count the header and the initial annotation before ACHIEVE POSTCONDITION together, even with different aliases. Reject unattached or expression uses."
+CONSTRAINT: "Absence leaves review unspecified. Never inherit or infer a state. A review state creates one structural claim only. It confers no approval authority or reviewer evidence. APPROVE.STATUS remains APPROVED or REJECTED."
+CONSTRAINT: "Never derive validation guards, runtime tests, missing VALIDATE warnings or runtime claims such as reported_status from @status. Enforce other constraints on the same field independently."
+CONSTRAINT: "Each @hash occurrence MUST be the sole modifier of TRANSFORM in an executable FLOW expression. Reject direct attachment to fields, steps, declarations and assignments. Reject hash expressions in contracts, postconditions, invariants and annotation arguments."
 CONSTRAINT: "Resolve the single operand independently to non-optional String, preserving step references and path availability. Reject Any, null, unresolved inputs and coercions. The result is String. Check each consumer against that type."
-CONSTRAINT: "Resolve ASSUMPTION targets after collecting occurrences. A bare alias is file-local. Qualify imported aliases. A hash selector matches exactly one local normalized algorithm and creates no invocation or alias. Reject missing and ambiguous targets."
+CONSTRAINT: "Resolve ASSUMPTION targets after collecting occurrences. A bare alias is file-local. Qualify imported aliases with the imported namespace or import alias. Reject unknown or ambiguous targets at the reference regardless of import order."
+CONSTRAINT: "A hash selector is a reference only in ASSUMPTION.AFFECTS. It takes no AS, matches exactly one local occurrence by normalized algorithm and creates no annotation or invocation."
 CONSTRAINT: "Each hash MUST have an exact AFFECTS link and a nonempty CONSEQUENCE or fail LINT-012. Wildcards, owner names and prose cannot supply this link. Preserve each distinct assumption and its dependencies."
 CONSTRAINT: "A hash requires one complete supported target configuration for its algorithm. Block generation on missing or conflicting settings or unavailable implementation. Use the complete operand without trimming, normalization or truncation. Never substitute inputs, algorithms or outputs."
 CONSTRAINT: "Evaluate the operand once per active evaluation and invoke the configured operation once if the operand succeeds. Skip untaken paths. Propagate errors without a substitute effect. Use that invocation's result at the immediate consumer. Reading stored data never rehashes it."
-CONSTRAINT: "Resolve each annotation by revision, source document and @ position across imports. Retain its owner and alias. Each hash has exactly one HashTransform with expression attachment, resolved operand tree, enclosing step and exact consumer path."
-CONSTRAINT: "Report independent source errors at their spans and withhold certification. Recheck all occurrences against trusted source. Extract one structural claim per status or hash, one runtime claim per hash and each linked environmental assumption once. Bind the consumer to the same result."
-CONSTRAINT: "Reconstruct claims independently from the source-checked certified AST. Check both artifacts including coverage, references, types and dependencies. On mismatch or unsupported input withhold publication and preserve the last verified pair."
-CONSTRAINT: "For each hash fix revision, occurrence, configuration, run, distinct expected case IDs and observation points before collection. Require one independent trace per case. Exclude stale, unexpected, mixed and duplicate submissions and report all gaps."
-CONSTRAINT: "Correlate control flow, operand, actual input, algorithm, implementation, parameters, output or error and consumer per evaluation. Independently recompute deterministic results or verify the captured randomized result with allowed parameters. Expose only evidence references and outcomes."
+CONSTRAINT: "Resolve annotation occurrences by revision, source document and @ position. Repeated imports preserve one occurrence with its declaring owner and alias. Distinct sites and equal aliases in different files remain separate."
+CONSTRAINT: "Require a one-to-one link between hash annotations with EXPRESSION attachment and HashTransform nodes. Preserve each resolved operand tree, flow and step. The consumer path MUST retain each parent and operand position, including the destination field or resolved callee and argument index where applicable."
+CONSTRAINT: "Report independent errors in the declaring file and withhold certification. Identify the annotation for a missing argument or alias, both sites for a duplicate and the failing operand, consumer or target otherwise. Never drop invalid annotations or accept them through generic syntax."
+CONSTRAINT: "Verify the exact AST and revision against source or an independent trusted inventory. Recompute normalized arguments from authored arguments. Reject missing, extra, duplicate, conflicting or unsupported entries and unresolved links, including in legacy exports."
+CONSTRAINT: "Extract one structural claim per status or hash, one runtime claim per hash and each linked environmental assumption once. Preserve each dependency once per affected obligation. Consumer claims MUST share the transform result binding."
+CONSTRAINT: "Reconstruct claims independently from the certified AST. Check both artifacts including coverage, tiers, references, types, result bindings, dependencies and evidence requirements. On any failure withhold publication and preserve the last verified pair. Pair verification establishes no runtime verdict."
+CONSTRAINT: "Fix a trusted HashVerificationPlan before collection with distinct expected case IDs. Require one independently attributable HashCaseTrace per case. Exclude stale, unexpected or mixed traces and every copy of a duplicate submission. Report missing traces and all other gaps."
+CONSTRAINT: "Derive required evaluations from the source expression and observed control flow. Correlate each by occurrence, run, case, flow invocation and evaluation index. Check invocation count, full input, implementation, algorithm, parameters, output representation and exact result consumed, or error propagation."
+CONSTRAINT: "Independently recompute deterministic results or verify the captured randomized result using its recorded allowed parameters. Matching values alone cannot identify the invocation. A program verdict cannot replace independent evidence."
+CONSTRAINT: "Keep captures and sensitive parameters protected. Exclude captured credentials and digests from reports, diagnostics and artifacts. Report occurrence, case IDs, evidence references, outcomes, failures and gaps."
 CONSTRAINT: "An invalid or empty hash plan is UNVERIFIED. Under a valid plan a demonstrated failure is VIOLATED even with other gaps. Otherwise any gap or no verified success means UNVERIFIED. Only complete passing coverage with a verified success is SATISFIED_FOR_RUN."
 CONSTRAINT: "Starting with VERSION 1.2, a document MAY use one ENTRYPOINT after CONTEXT and TARGET. Its unquoted identifier MUST name exactly one local top-level FLOW."
 CONSTRAINT: "The parser MUST preserve each ENTRYPOINT occurrence and its source line, and apply ordinary FLOW validation to the selected flow."
