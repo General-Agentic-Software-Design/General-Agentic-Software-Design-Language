@@ -238,11 +238,29 @@ ASSUMPTION "The runtime provides the configured SHA-256 implementation":
 1. **Find the owner.** `SUMMARY_REVIEW` identifies the review state of `ResponseSummary`. A response code of `404` goes into the integer field `status`. Changing the review state has no effect on that code. You can spell the same annotation `@status("REVIEW_REQUIRED") AS SUMMARY_REVIEW`.
 2. **Follow the value.** Step 1 hashes `body` once. The algorithm normalizes to `sha256`, so `@hash("sha256") AS BODY_HASH` is equivalent. The operand and result are both `String`. The result initializes `digest`. [`result_of(step 1)`](GASD_Specification.md#73-step-result-expressions--result_ofstep-n) returns the record that step 1 created. To return only the digest, change the flow's return type to `String` and return `result_of(step 1).digest`. Neither read repeats the operation.
 3. **Connect the assumption.** Put the alias inside `TRANSFORM` and use it in `AFFECTS`. If two expressions select the same algorithm, give them separate aliases and list both if the assumption applies to both. An algorithm selector such as `@hash("sha256")` in `AFFECTS` works only for a single local match.
-4. **Check an execution.** For this example configure the target to hash the complete UTF-8 input and return lowercase hexadecimal text. An independent checker recomputes the digest and traces that invocation's output into the record. A different value written to the field violates the check. A missing observation of the write leaves it unverified. Keep captured values out of reports.
+4. **Check an execution.** Configure the target to hash the complete UTF-8 input and return lowercase hexadecimal text. Before running the example, identify the requests to test and where to observe the input, call and assignment. An independent checker recomputes the digest and traces that invocation's output into the record. Keep captured values out of reports.
 
-When migrating, remove a bare `@status` from an ordinary data field. A required field uses a non-optional type. `"REQUIRED"` is invalid as a review state. For a stored digest, keep the field as data. Move a field-level `@hash` to the flow that actually computes it, using its real input. Never hash an existing digest just to satisfy validation.
+#### Reading the evidence
 
-**Tool support.** Run `gasd_parser --ast-sem --ast-output response.json response.gasd`. Version 2.2.19 accepts this source but exports the transform result as `Any` and accepts some invalid annotations. Check for a concrete `String` result and the exact annotation, operand and consumer links before relying on an export. [Hash rules](GASD_Specification.md#74-hash-transformations) · [Verification outcomes](GASD_Specification.md#148-status-and-hash-verification) · [GEP-11](../GEPS/GEP-11%3A%20Standard%20Annotation%20Semantics%20for%20STATUS%20and%20HASH.md)
+Suppose the plan calls for one request and one evaluation of `BODY_HASH`. Each row describes a separate run.
+
+| What the checker observes | Outcome for `BODY_HASH` |
+|---|---|
+| One call receives the complete body. Its verified result reaches `digest`. | **Satisfied for this run** |
+| A complete trace shows two calls for that one evaluation. | **Violated**, even if both return the same string |
+| The harness receives two copies of the same trace. | **Unverified**. Exclude both copies. |
+| The call succeeds, but the observation of the assignment is missing. | **Unverified** |
+| The call fails and a fallback value is written to `digest`. | **Violated**. The flow must propagate the error and skip the write. |
+
+For a randomized operation, check the captured output with its recorded parameters. A fresh invocation may produce a different valid string. The consumer must still receive the exact output of the original call. The review label `SUMMARY_REVIEW` needs only a structural check.
+
+#### Migrating annotations
+
+- Remove a bare `@status` from an ordinary data field. A required field uses a non-optional type. `"REQUIRED"` is invalid as a review state. If the author intended a review label, obtain the actual state and attach it to the reviewed element.
+- For a stored digest, keep the field as data. Move a field-level `@hash` to the flow that actually computes it, using its real input and a file-unique alias. Never hash an existing digest just to satisfy validation.
+- If a second operation also uses SHA-256, replace the ambiguous selector `AFFECTS: [@hash("sha256")]` with the intended aliases, such as `AFFECTS: [BODY_HASH, HEADER_HASH]` when both rely on the same implementation. An uncovered operation triggers `LINT-012`.
+
+**Tool support.** GEP-11 parser support is pending. Running `gasd_parser --ast-sem --ast-output response.json response.gasd` with version 2.2.20 accepts this example and exports the transform result as `Any`. A passing parser check cannot establish GEP-11 conformance. A conforming export must preserve the `String` result and the exact annotation, operand and consumer links. [Hash rules](GASD_Specification.md#74-hash-transformations) · [Verification outcomes](GASD_Specification.md#148-status-and-hash-verification) · [GEP-11](../GEPS/GEP-11%3A%20Standard%20Annotation%20Semantics%20for%20STATUS%20and%20HASH.md)
 
 ---
 
@@ -360,6 +378,24 @@ One of the most powerful features of GASD is its ability to serve as a handoff p
 2. **Generation**: The agent generates a `.gasd` file. It uses **`TRACE`** to link components back to the source artifacts and **`@agent_note`** to explain its architectural choices.
 3. **Review the design.** Choose at most one state per element. Use `DRAFT` for work in progress, `REVIEW_REQUIRED` when awaiting review, `APPROVED` for a design marked approved and `OFFICIAL` for a published reference definition. Preserve the alias when you change the state. Omission leaves the state unspecified. Children and imports never inherit it.
 4. **Record the decision.** Use `APPROVE` to record the reviewer, date and decision (`APPROVED` or `REJECTED`). A lifecycle label alone cannot establish who reviewed the design or authorize generation. See [§10](GASD_Specification.md#lifecycle--status).
+
+To flag just one step for review, place its annotation before the postcondition. In this example the label belongs to step 1. The postcondition checks the returned value independently.
+
+```gasd
+VERSION 1.2
+CONTEXT: "Review the design of a receipt lookup"
+TARGET: "Go"
+NAMESPACE: "example.receipts"
+
+FLOW lookup_receipt(order_id: String) -> String:
+    1. ACHIEVE "Look up the receipt ID for the order":
+        @status("REVIEW_REQUIRED") AS LOOKUP_REVIEW
+        POSTCONDITION:
+            result IS String
+    2. RETURN result_of(step 1)
+```
+
+Adding another `@status` to the step header would give the same step two states, even if the aliases differed. The label creates no obligation to return `"REVIEW_REQUIRED"`.
 
 ### Example: Agent-Generated Draft (from SRS)
 
@@ -662,7 +698,7 @@ INVARIANT LOCAL: "Each observed withdrawal leaves a nonnegative balance in the r
 
 Use a separate comparison on each line. You can compare two paths or a path and a literal of the same type. Only integers support ordering. An expression such as `after.balance_cents >= "0"` fails validation because the quoted value is a string. For a global check, plan evidence for every enforcement point and correlate observations from the same case.
 
-**Tool support.** `gasd_parser` 2.2.19 can validate the [GASD 1.2 metamodel](gasd-1.2.gasd), but rejects the indented invariant body in this example. Use a parser, extractor and verifier that preserve both blocks before migrating a prose check. Keep the original observer until the new check covers the same cases and failure modes. See the [full rules in §9.3](GASD_Specification.md#93-structured-invariant-verification).
+**Tool support.** Save this example as `balance.gasd` and run `gasd_parser --ast-sem --ast-output balance.json balance.gasd` with version 2.2.20. The invariant's `verification` object contains two `observations` and two `predicates`. Runtime verification still requires the planned captures. POX 1.2.14 reports a missing observer when run directly on this export. See the [full rules in §9.3](GASD_Specification.md#93-structured-invariant-verification).
 
 ### 12.3 Obligation Identifiers (`AS`)
 

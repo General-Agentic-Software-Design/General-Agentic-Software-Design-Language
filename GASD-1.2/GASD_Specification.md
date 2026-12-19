@@ -835,9 +835,9 @@ In GASD 1.2, `@status` records the review state of its direct owner. The positio
 | `APPROVED` | Marked approved for generation |
 | `OFFICIAL` | Published reference definition, as used by the [metamodel](gasd-1.2.gasd#L39) |
 
-Allow at most one `@status` on any declaration, field, resource item or flow step that admits annotations. An annotation directly in a step block belongs to the step. An `ACHIEVE` body may begin with `@status` before `POSTCONDITION`. Count header and body together even if aliases differ. Reject unattached annotations, value expressions and modifier uses.
+Allow at most one `@status` on any declaration, field, resource item or flow step that admits annotations. An annotation directly in a step block belongs to the step. An `ACHIEVE` body may begin with `@status` before `POSTCONDITION`. Count header and body together even if aliases differ. Reject unattached `@status` and its use in a value expression or as a transformation modifier.
 
-Absence leaves the state unspecified. A bare `@status` is invalid. A state never propagates to children, callers or imports. A field named `status` remains ordinary application data. Check the metadata structurally, with no runtime report, inferred state transition, exit code or [§5.3 validation guard](#53-annotation-enforcement-via-validate-binding).
+Absence leaves the state unspecified. A bare `@status` is invalid. A state never propagates to children, callers or imports. A field named `status` remains ordinary application data. Preserve the state and alias for design review. A verifier **MUST NOT** derive a runtime `reported_status` claim, application state transition, exit code or review witness. The [§5.3 validation rules](#53-annotation-enforcement-via-validate-binding) still apply to other constraints on the same field.
 
 The state alone cannot authorize generation, attest to review, identify a reviewer or override an `APPROVE` record. Its separate `STATUS` field accepts only `APPROVED` and `REJECTED`. `REJECTED` is invalid in `@status`.
 
@@ -1141,11 +1141,11 @@ These rules apply per declaring file to `VERSION 1.2` and `VERSION 1.2.0`. Impor
 
 #### Validation and diagnostics
 
-For [`@status`](#lifecycle--status) and [`@hash`](#74-hash-transformations), require exactly one nonempty string literal in parentheses. Accept either a positional argument or the exact case-sensitive key `s=` or `algo=`, respectively. Apply the same argument rules to hash selectors. Decode once without trimming or Unicode normalization. Preserve state case and apply only the ASCII case mapping in §7.4 to algorithm names.
+Match annotation names and argument keys case-sensitively. For [`@status`](#lifecycle--status) and [`@hash`](#74-hash-transformations), require exactly one nonempty string literal in parentheses. The argument may be positional or named with `s=` for status or `algo=` for hash. Apply the same argument rules to hash selectors. Decode once without trimming or Unicode normalization. Preserve state case and apply only the ASCII case mapping in §7.4 to algorithm names.
 
-Check the authored argument sequence **before** reducing it to a map. Reject missing, extra, duplicate, mixed, unknown, nonliteral and implicitly converted arguments. A generic annotation, call or modifier rule **MUST NOT** accept an invalid spelling or placement. Require the [§14.6 alias](#146-obligation-identifiers--as-gasd-12-addition) on every occurrence.
+Check the authored argument sequence **before** reducing it to a map. Reject missing, extra, duplicate, mixed, unknown, nonliteral and implicitly converted arguments. In particular, `value=`, `state=` and `algorithm=` are invalid. A generic annotation, call or modifier rule **MUST NOT** accept an invalid spelling or placement. Require the [§14.6 alias](#146-obligation-identifiers--as-gasd-12-addition) on every annotation occurrence.
 
-Report each independent error at its source span. For missing arguments or aliases point to the annotation name. For duplicates point to the second occurrence and identify the first. For incorrect operands, consumers or targets identify the failing expression or reference. Syntax, semantic and required lint errors **MUST** prevent a passing semantic validation certificate.
+Report each independent error with its declaring file and source span. For missing arguments or aliases point to the annotation name. For duplicates point to the second occurrence and identify the first. For incorrect operands, consumers or targets identify the failing expression or reference. Syntax, semantic and required lint errors **MUST** prevent a passing semantic validation certificate. A validator **MUST NOT** discard an invalid annotation to certify the rest of a document.
 
 #### Annotation identity and extraction
 
@@ -1157,12 +1157,14 @@ Within a revision, the resolved source document and position of the `@` token id
 | Hash `Transform` | Expression span, flow and step, exact annotation reference, resolved operand subtree with types and binding identities, `String` result type and path to the consumer |
 | Linked `ASSUMPTION` | Source occurrence, text, consequence, authored targets and their resolved occurrence references |
 
-Each hash annotation **MUST** have expression attachment and correspond to exactly one hash transform, even inside a field initializer. Preserve each parent and operand position up to the action, including the destination field or resolved callee and argument index. The inventory entry and expression reference describe one site. A consumer **MUST NOT** reconstruct the association from display text, a matching field name or equal scalar types.
+Positional and named forms **MUST** produce the same normalized keys. For example, both `@hash("bcrypt") AS REG_PASSWORD_HASH` and `@hash(algo="BCRYPT") AS REG_PASSWORD_HASH` produce `{"algo":"bcrypt"}`. Retain the original argument form separately.
 
-1. Validate the certificate against the exact AST and revision. Compare coverage with original sources or an independently trusted inventory bound to that revision. Recompute normalized arguments and recheck owners, aliases, types, attachments, references, consumers and assumption links.
-2. Extract one structural claim per occurrence. A hash also requires one runtime claim and dependencies on each linked environmental assumption. Emit each distinct assumption once. All consumer claims **MUST** use the same result binding as the hash claim. Require complete evidence under the expected configuration, passing the configuration explicitly when external to the AST.
+Each hash annotation **MUST** have expression attachment. Require a one-to-one match between these occurrences and the `Transform` nodes that use this modifier. Each reference must resolve uniquely in the export. Preserve each parent and operand position up to the action, including the destination field or resolved callee and argument index. The inventory entry and expression reference describe one site. A consumer **MUST NOT** reconstruct the association from display text, a matching field name or equal scalar types.
+
+1. Validate the certificate against the exact AST and revision. Compare coverage with original sources or an independently trusted inventory bound to that revision. Recompute normalized arguments from the authored sequence and recheck owners, aliases, types, attachments, references, consumers and assumption links.
+2. Extract one structural claim per occurrence (POX Tier 1). For a hash, add one runtime claim (Tier 2) and link each applicable environmental assumption (Tier 3). Emit each distinct assumption once and each dependency once per affected obligation. All consumer claims **MUST** use the same result binding as the hash claim. Require complete evidence under the expected configuration, passing the configuration explicitly when external to the AST.
 3. For a proof obligation tree and proof artifact, independently reconstruct the expected claims from the source-checked certified AST. Check both artifacts against those claims, including coverage, tiers, binding identities, typed expressions, dependencies and evidence requirements.
-4. If source correspondence cannot be established or entries are missing, extra, duplicated, conflicting or unsupported, report the occurrence and cause, withhold publication and preserve the last verified pair. Successful artifact checks alone establish no runtime verdict.
+4. Block extraction if source correspondence cannot be established or entries are missing, extra, duplicated, conflicting or unsupported. On any such error, failed reconstruction or mismatch in either artifact, report the occurrence and cause, withhold publication and preserve the last verified pair. Validation, extraction and pair verification establish no runtime verdict.
 
 #### Hash evidence and outcomes
 
@@ -1170,7 +1172,8 @@ An independent harness **MUST** fix the revision, occurrence, target configurati
 
 - For a valid plan, require one independently attributable trace per expected case. Report missing traces. Exclude stale, unexpected or mixed traces and every copy of duplicate submissions as evidence gaps. Determine the evaluations due from control flow and source expressions. Observing completed calls alone cannot detect a bypass.
 - Correlate each evaluation by occurrence, run, case, flow invocation and evaluation index. Check the invocation count, implementation, algorithm, permitted parameters and complete encoded operand against the actual input. Equal values across invocations or a program-supplied verdict cannot establish provenance.
-- Check the output representation independently. Recompute deterministic outputs exactly. For randomized results, validate the observed parameters and verify the captured result against its input using those parameters. Trace that exact result to the immediate consumer. On error check propagation and absence of a substitute effect.
+- Check the output representation independently. Recompute deterministic outputs exactly. For randomized results, validate the observed parameters and verify the captured result against its input using those parameters. Comparing two fresh outputs is insufficient.
+- Trace the exact result to the immediate consumer and compare the consumed value. Substituting another valid output for the same input violates the claim. On error check propagation and absence of a substitute effect. A correctly propagated error supplies no evidence of a successful evaluation.
 - Keep captured inputs, outputs and sensitive parameters inside the protected verifier. Reports, diagnostics and artifacts **MUST NOT** expose captured credentials or digests. Record evidence references, occurrence and case IDs, findings and reasons.
 
 For each occurrence and run with a valid plan, apply the first matching row. Report every established violation and gap regardless of observation order.
@@ -1180,6 +1183,10 @@ For each occurrence and run with a valid plan, apply the first matching row. Rep
 | **Violated** | An expected case supplies complete, attributable evidence of a failed check, even if another check has a gap. Examples include an extra invocation, a substituted value or a failed independent comparison. |
 | **Unverified** | No failure is established and any gap remains, the checker is unavailable or no successful evaluation was verified. An untaken branch alone cannot establish success. |
 | **Satisfied for this run** | Coverage is exact, every required check passes and at least one successful evaluation was verified. Satisfaction covers only the observed cases and configuration. |
+
+#### Migrating older 1.2 exports
+
+These rules tighten validation for GASD 1.2. Retain the original sources, AST and artifacts for historical checks under their original rules. After migrating a source, regenerate its semantic AST and matching artifacts. A legacy `PASSED` marker alone cannot establish conformance. Consumers **MUST** reject a claim they cannot reconstruct without guessing or weakening it.
 
 [Worked example and migration](GASD_Tutorial.md#35-review-state-and-hash-transformations) · [GEP-11](../GEPS/GEP-11%3A%20Standard%20Annotation%20Semantics%20for%20STATUS%20and%20HASH.md)
 
